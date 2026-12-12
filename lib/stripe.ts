@@ -1,0 +1,170 @@
+import Stripe from "stripe";
+import crypto from "crypto";
+
+let _stripe: Stripe | null = null;
+
+export function stripe(): Stripe {
+  if (!_stripe) {
+    const key = process.env.STRIPE_SECRET_KEY;
+    if (!key) throw new Error("STRIPE_SECRET_KEY is not set");
+    // STRIPE_MOCK_URL is only for local testing against stripe-mock.
+    const mock = process.env.STRIPE_MOCK_URL ? new URL(process.env.STRIPE_MOCK_URL) : null;
+    _stripe = mock
+      ? new Stripe(key, {
+          host: mock.hostname,
+          port: Number(mock.port || 80),
+          protocol: mock.protocol.replace(":", "") as "http" | "https",
+        })
+      : process.env.HTTPS_PROXY || process.env.https_proxy
+        ? // Behind a proxy: use fetch, which honours NODE_USE_ENV_PROXY=1.
+          new Stripe(key, { httpClient: Stripe.createFetchHttpClient() })
+        : new Stripe(key);
+  }
+  return _stripe;
+}
+
+// ---- Catalog: what Verdict sells -------------------------------------------
+
+export const METERS = {
+  avReviewed: { event_name: "av_reviewed", display_name: "AV IDs reviewed" },
+  fixVerified: { event_name: "fix_verified", display_name: "Fixes verified" },
+} as const;
+
+export const LOOKUP = {
+  platform: "verdict_platform_monthly",
+  avReview: "verdict_av_review",
+  fixVerify: "verdict_fix_verify",
+} as const;
+
+export type Catalog = {
+  platformPrice: string;
+  avReviewPrice: string;
+  fixVerifyPrice: string;
+};
+
+let _catalog: Catalog | null = null;
+
+export async function getCatalog(): Promise<Catalog> {
+  if (_catalog) return _catalog;
+  const prices = await stripe().prices.list({
+    lookup_keys: [LOOKUP.platform, LOOKUP.avReview, LOOKUP.fixVerify],
+    active: true,
+    limit: 10,
+  });
+  const by = (k: string) => prices.data.find((p) => p.lookup_key === k)?.id;
+  const platformPrice = by(LOOKUP.platform);
+  const avReviewPrice = by(LOOKUP.avReview);
+  const fixVerifyPrice = by(LOOKUP.fixVerify);
+  if (process.env.STRIPE_MOCK_URL && prices.data[0]) {
+    // stripe-mock keeps no state, so lookup keys never match there.
+    const id = prices.data[0].id;
+    _catalog = { platformPrice: id, avReviewPrice: id, fixVerifyPrice: id };
+    return _catalog;
+  }
+  if (!platformPrice || !avReviewPrice || !fixVerifyPrice) {
+    throw new Error(
+      "Stripe catalog not set up yet. Open /setup once to create the meters and prices."
+    );
+  }
+  _catalog = { platformPrice, avReviewPrice, fixVerifyPrice };
+  return _catalog;
+}
+
+// ---- Fingerprints: the same finding is never billed twice ------------------
+
+export function fingerprint(ruleId: string, file: string, code: string): string {
+  const normalized = code.replace(/\s+/g, " ").trim();
+  return crypto
+    .createHash("sha256")
+    .update(`${ruleId}|${file}|${normalized}`)
+    .digest("hex")
+    .slice(0, 12);
+}
+
+// Small key/value store on the Stripe customer's metadata, so the demo needs
+// no separate database. Lists are kept as comma-separated chunks of <=480 chars.
+const CHUNKS = 8;
+
+export function readList(meta: Stripe.Metadata, prefix: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < CHUNKS; i++) {
+    const v = meta[`${prefix}${i}`];
+    if (v) out.push(...v.split(",").filter(Boolean));
+  }
+  return out;
+}
+
+export function writeList(prefix: string, items: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  let chunk = 0;
+  let current: string[] = [];
+  for (const item of items) {
+    const next = [...current, item].join(",");
+    if (next.length > 480) {
+      out[`${prefix}${chunk}`] = current.join(",");
+      chunk++;
+      current = [item];
+    } else {
+      current.push(item);
+    }
+  }
+  // Always write the last chunk, even when empty: an empty string deletes the
+  // key in Stripe, which is how an emptied list gets cleared.
+  out[`${prefix}${chunk}`] = current.join(",");
+  for (let i = chunk + 1; i < CHUNKS; i++) out[`${prefix}${i}`] = "";
+  if (chunk >= CHUNKS) throw new Error("metadata store full");
+  return out;
+}
+
+// What the agent said about a finding, recorded on the server when it was billed.
+// Billed-list entries look like "fingerprint:AV-ID:F" (F = false positive,
+// T = true positive, H = needs a human). Decisions use this record, never the browser's word.
+export type AgentVerdict = "false_positive" | "true_positive" | "needs_human";
+const CODE: Record<AgentVerdict, string> = { false_positive: "F", true_positive: "T", needs_human: "H" };
+export const verdictCode = (v: AgentVerdict) => CODE[v];
+export function recordedVerdict(meta: Stripe.Metadata, fp: string) {
+  const entry = readList(meta, "b").find((e) => e.startsWith(fp + ":"));
+  if (!entry) return null;
+  const [, avId, code] = entry.split(":");
+  const verdict = (Object.keys(CODE) as AgentVerdict[]).find((k) => CODE[k] === code) ?? null;
+  return { avId, verdict };
+}
+
+export type WebhookLogEntry = { t: string; at: number; d: string };
+
+export function readLog(meta: Stripe.Metadata): WebhookLogEntry[] {
+  try {
+    return JSON.parse(meta.wh_log || "[]");
+  } catch {
+    return [];
+  }
+}
+
+export function appendLog(meta: Stripe.Metadata, entry: WebhookLogEntry): string {
+  let log = [entry, ...readLog(meta)];
+  let s = JSON.stringify(log);
+  while (s.length > 490 && log.length > 1) {
+    log = log.slice(0, -1);
+    s = JSON.stringify(log);
+  }
+  return s;
+}
+
+export async function getCustomer(id: string): Promise<Stripe.Customer> {
+  const c = await stripe().customers.retrieve(id);
+  if ((c as Stripe.DeletedCustomer).deleted) throw new Error("customer deleted");
+  return c as Stripe.Customer;
+}
+
+export async function activeSubscription(customerId: string) {
+  const subs = await stripe().subscriptions.list({
+    customer: customerId,
+    status: "all",
+    limit: 3,
+  });
+  return (
+    subs.data.find((s) => ["active", "trialing", "past_due"].includes(s.status)) ||
+    subs.data[0] ||
+    null
+  );
+}
