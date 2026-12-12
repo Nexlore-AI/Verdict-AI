@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { stripe, getCustomer, activeSubscription, readLog, readList } from "@/lib/stripe";
+import { stripe, getCustomer, activeSubscription, readLog, readList, readDecisions, getCatalog } from "@/lib/stripe";
 
 // Everything the console's billing panel shows, read live from Stripe.
 export async function GET(req: NextRequest) {
@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
     let upcoming: {
       total: number;
       period_end: number | null;
-      lines: { description: string; amount: number; quantity: number | null }[];
+      lines: { description: string; amount: number; quantity: number | null; price: string | null }[];
     } | null = null;
     let upcomingError: string | null = null;
     if (sub && ["active", "trialing", "past_due"].includes(sub.status) && clock?.status !== "advancing") {
@@ -30,11 +30,15 @@ export async function GET(req: NextRequest) {
         upcoming = {
           total: preview.total,
           period_end: preview.period_end ?? null,
-          lines: preview.lines.data.map((l) => ({
-            description: l.description ?? "",
-            amount: l.amount,
-            quantity: l.quantity,
-          })),
+          lines: preview.lines.data.map((l) => {
+            const p = l.pricing?.price_details?.price;
+            return {
+              description: l.description ?? "",
+              amount: l.amount,
+              quantity: l.quantity,
+              price: typeof p === "string" ? p : p?.id ?? null,
+            };
+          }),
         };
       } catch (e) {
         upcomingError = (e as Error).message;
@@ -51,19 +55,39 @@ export async function GET(req: NextRequest) {
             total: i.total,
             created: i.created,
             url: i.hosted_invoice_url,
-            lines: (i.lines?.data ?? []).map((l) => ({ description: l.description ?? "", amount: l.amount })),
+            lines: (i.lines?.data ?? []).map((l) => {
+              const p = l.pricing?.price_details?.price;
+              return {
+                description: l.description ?? "",
+                amount: l.amount,
+                quantity: l.quantity,
+                price: typeof p === "string" ? p : p?.id ?? null,
+              };
+            }),
           }));
 
+    const catalog = await getCatalog().catch(() => null);
     const item = sub?.items.data[0];
     return Response.json({
       customer: { id: customer.id, name: customer.name, email: customer.email },
       status: customer.metadata.status || "pending",
       webhookLog: readLog(customer.metadata),
       disputes: readList(customer.metadata, "d").map((d) => {
-        const [fingerprint, code, avId] = d.split(":");
-        return { fingerprint, avId, agentSaid: code === "F" ? "false_positive" : "true_positive" };
+        const [fingerprint, code, findingId] = d.split(":");
+        return { fingerprint, findingId, agentSaid: code === "F" ? "false_positive" : "true_positive" };
       }),
-      refunded: readList(customer.metadata, "r"),
+      refunded: readList(customer.metadata, "r").map((e) => {
+        const [fingerprint, cents] = e.split(".");
+        return { fingerprint, cents: Number(cents) || 100 };
+      }),
+      // What the server recorded: which findings were billed (and what the agent said),
+      // and every AppSec decision. The console rebuilds its state from this.
+      reviewed: readList(customer.metadata, "b").map((e) => {
+        const [fingerprint, findingId, code] = e.split(":");
+        return { fingerprint, findingId, verdict: code === "F" ? "false_positive" : code === "T" ? "true_positive" : "needs_human" };
+      }),
+      fixesVerified: readList(customer.metadata, "v"),
+      decisions: readDecisions(customer.metadata),
       subscription: sub
         ? {
             id: sub.id,
@@ -73,6 +97,7 @@ export async function GET(req: NextRequest) {
           }
         : null,
       clock,
+      catalog,
       upcoming,
       upcomingError,
       invoices,

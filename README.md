@@ -2,7 +2,7 @@
 
 Scanners (SAST, open-source dependency and secret scanners) flag thousands of
 findings, and a large share are false positives. Developers then argue each
-one with the AppSec team, one AV ID at a time. **Verdict's agent prepares each case
+one with the AppSec team, one record at a time. **Verdict's agent prepares each case
 with evidence from the code. An AppSec engineer approves or disputes it in
 minutes instead of an hour.**
 
@@ -13,22 +13,41 @@ The agent recommends; a human always decides.
 | Item | Price | Stripe |
 |---|---|---|
 | Platform | $99 / month | Recurring price |
-| Each AV ID reviewed | $1.00, then $0.60 after 1,000, then $0.40 after 5,000 | Billing **meter** `av_reviewed` + graduated tiered price |
+| Each finding reviewed | $1.00, then $0.60 after 1,000, then $0.40 after 5,000 | Billing **meter** `av_reviewed` + graduated tiered price |
 | Each fix verified | $0.50 | Billing **meter** `fix_verified` |
 
 Trust rules, enforced in code:
 
 1. **Never billed twice.** A finding is fingerprinted (rule + file + normalised
-   code). If a later scan reports it under a new AV ID, it is not billed again.
+   code). If a later scan reports it under a new record ID (a new
+   ServiceNow AVIT number or DefectDojo finding), it is not billed again.
 2. **Pay only for verdicts that held up.** If the real outcome proves the agent
    wrong (the developer had to fix code the agent called safe), that review is
    refunded as a negative invoice line. A dispute alone refunds nothing.
    Disputing on one ticket and then following the agent on a re-scan of the same
    finding settles in the agent's favour, which closes that loophole.
-3. **Safety policy.** No evidence, no "false positive". Confidence must be at least 75%.
-   High and critical findings always go to a human. The agent never closes tickets.
+3. **Safety policy, enforced after the model answers.** A "false positive" needs
+   evidence that quotes the code, and every quote is checked against the file.
+   Confidence must be at least 75%. Text aimed at the AI (in code comments or the
+   developer's claim) is treated as data and sends the case to a human. High and
+   critical findings always go to a human. The agent never closes tickets.
 4. **Server-side truth.** What the agent said is recorded on the server when it
    is billed. Disputes use that record, not the browser's claim.
+
+## Findings, whatever your platform calls them
+
+The unit is a **finding**, because every platform names its records differently.
+Demo data comes from two systems of record:
+
+| Platform | Record | Example |
+|---|---|---|
+| ServiceNow Application Vulnerability Response | Application Vulnerable Item (AVIT) + Source AVIT ID from the scanner | `AVIT0010421` + `CX-58213-0004` |
+| DefectDojo | Finding + unique ID from the tool | `8817` + `semgrep:…` |
+
+Jira (`SEC-402`) and Wiz (UUID + CVE) are shown on the landing page as planned. The
+console also models send-back for evidence, remediation SLAs by severity (15/30/90/180
+days), risk acceptance with a 90-day expiry, and a simulated write-back preview.
+See `docs/EVALUATION.md` for the gap analysis and what is still not real.
 
 Stripe features used: Checkout (subscription mode), Billing meters and meter
 events, graduated tiered pricing, invoice items for refunds and reversals,
@@ -81,10 +100,12 @@ never breaks.
 
 ## Code map
 
-- `lib/ai.ts`: prompts, JSON schemas, and the safety policy (`applyPolicy`)
+- `lib/ai.ts`: prompts, JSON schemas, evidence checks, the injection detector and the safety policy (`applyPolicy`)
+- `lib/pricing.ts`: tiers, SLAs and the totals used by the landing page
 - `lib/stripe.ts`: catalog, fingerprints, and a small store on customer metadata (no database)
 - `lib/disputes.ts`: outcome-based refunds and reversals
-- `lib/data.ts`: demo tickets (sample code written for this demo; no real company code)
+- `lib/data.ts`: demo tickets and findings (synthetic code written for this demo; no real company code)
+- `components/`: landing page widgets and the console's finding card and billing panel
 - `app/api/*`: setup, checkout, review, decision, resolve, verify-fix, webhook, billing, clock, sync
 - `app/console`: the AppSec console; `app/setup`: the one-time setup page
 

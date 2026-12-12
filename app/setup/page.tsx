@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Icon, Logo } from "@/components/ui";
 
 export default function Setup() {
   const [token, setToken] = useState("");
@@ -12,7 +13,8 @@ export default function Setup() {
     setWebhookUrl(`${window.location.origin}/api/webhook`);
   }, []);
 
-  async function run() {
+  async function run(e: React.FormEvent) {
+    e.preventDefault();
     setBusy(true);
     const res = await fetch("/api/setup", {
       method: "POST",
@@ -24,30 +26,37 @@ export default function Setup() {
   }
 
   return (
-    <main className="landing" style={{ maxWidth: 720 }}>
-      <div className="logo">Ver<span>dict</span> setup</div>
-      <p className="muted">
-        Run once. Creates the two meters, the product and its three prices, and the webhook endpoint in your
-        Stripe sandbox. Safe to run again.
+    <main className="setup">
+      <a href="/"><Logo /></a>
+      <h1>Stripe setup</h1>
+      <p>
+        Run once per Stripe sandbox. Creates the two meters, the three products and prices, and the webhook endpoint.
+        Safe to run again: it renames in place and never duplicates.
       </p>
-      <div className="signup" style={{ maxWidth: "100%" }}>
-        <label className="small muted">Setup token (the SETUP_TOKEN environment variable)</label>
-        <input className="input" type="password" value={token} onChange={(e) => setToken(e.target.value)} />
-        <label className="small muted">Webhook URL (leave as is when running on your deployed site)</label>
-        <input className="input" value={webhookUrl} onChange={(e) => setWebhookUrl(e.target.value)} />
-        <button className="btn primary" onClick={run} disabled={busy || !token}>
-          {busy ? "Setting up..." : "Set up Stripe"}
+      <form className="setup-card" onSubmit={run}>
+        <label className="field">
+          <span>Setup token (the SETUP_TOKEN environment variable)</span>
+          <input className="input" type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" />
+        </label>
+        <label className="field">
+          <span>Webhook URL (leave as is on your deployed site)</span>
+          <input className="input" value={webhookUrl} onChange={(e) => setWebhookUrl(e.target.value)} />
+        </label>
+        <button className="btn primary" disabled={busy || !token}>
+          {busy ? <><span className="spin" /> Setting up…</> : "Set up Stripe"}
         </button>
-      </div>
+      </form>
       {result && (
-        <div className="card" style={{ marginTop: 20 }}>
-          {result.error && <p className="pill red" style={{ textTransform: "none" }}>{result.error}</p>}
-          <ul>{result.log?.map((l) => <li key={l}>{l}</li>)}</ul>
+        <div className="setup-card">
+          {result.error && <div className="form-error">{result.error}</div>}
+          <ul className="setup-log">
+            {result.log?.map((l) => <li key={l}><Icon.Check size={14} /> {l}</li>)}
+          </ul>
           {result.webhookSecret && (
-            <div className="box">
-              <strong>Webhook signing secret (shown once):</strong>
-              <pre className="code">{result.webhookSecret}</pre>
-              Add it as the <code>STRIPE_WEBHOOK_SECRET</code> environment variable, then redeploy.
+            <div className="secret">
+              <strong>Webhook signing secret (shown once)</strong>
+              <pre>{result.webhookSecret}</pre>
+              <span>Add it as the <code>STRIPE_WEBHOOK_SECRET</code> environment variable in Vercel, then redeploy.</span>
             </div>
           )}
         </div>

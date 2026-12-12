@@ -26,7 +26,8 @@ export function stripe(): Stripe {
 // ---- Catalog: what Verdict sells -------------------------------------------
 
 export const METERS = {
-  avReviewed: { event_name: "av_reviewed", display_name: "AV IDs reviewed" },
+  // Event names are permanent in Stripe; the unit shown to customers is "finding reviewed".
+  avReviewed: { event_name: "av_reviewed", display_name: "Findings reviewed" },
   fixVerified: { event_name: "fix_verified", display_name: "Fixes verified" },
 } as const;
 
@@ -117,7 +118,7 @@ export function writeList(prefix: string, items: string[]): Record<string, strin
 }
 
 // What the agent said about a finding, recorded on the server when it was billed.
-// Billed-list entries look like "fingerprint:AV-ID:F" (F = false positive,
+// Billed-list entries look like "fingerprint:FINDING_ID:F" (F = false positive,
 // T = true positive, H = needs a human). Decisions use this record, never the browser's word.
 export type AgentVerdict = "false_positive" | "true_positive" | "needs_human";
 const CODE: Record<AgentVerdict, string> = { false_positive: "F", true_positive: "T", needs_human: "H" };
@@ -125,9 +126,31 @@ export const verdictCode = (v: AgentVerdict) => CODE[v];
 export function recordedVerdict(meta: Stripe.Metadata, fp: string) {
   const entry = readList(meta, "b").find((e) => e.startsWith(fp + ":"));
   if (!entry) return null;
-  const [, avId, code] = entry.split(":");
+  const [, findingId, code] = entry.split(":");
   const verdict = (Object.keys(CODE) as AgentVerdict[]).find((k) => CODE[k] === code) ?? null;
-  return { avId, verdict };
+  return { findingId, verdict };
+}
+
+// AppSec decisions, recorded on the server for the audit trail.
+// Entries look like "FINDING_ID:CODE:unixSeconds"; the latest one per finding wins.
+export type DecisionAction =
+  | "approve" | "dispute" | "request_evidence" | "decide_fp" | "decide_tp" | "accept_risk" | "resolved";
+const DCODE: Record<DecisionAction, string> = {
+  approve: "A", dispute: "D", request_evidence: "E", decide_fp: "F", decide_tp: "T", accept_risk: "R", resolved: "X",
+};
+export type DecisionRecord = { findingId: string; action: DecisionAction; at: number };
+
+export function readDecisions(meta: Stripe.Metadata): DecisionRecord[] {
+  return readList(meta, "h").flatMap((e) => {
+    const [findingId, code, at] = e.split(":");
+    const action = (Object.keys(DCODE) as DecisionAction[]).find((k) => DCODE[k] === code);
+    return action ? [{ findingId, action, at: Number(at) || 0 }] : [];
+  });
+}
+
+export function recordDecision(meta: Stripe.Metadata, findingId: string, action: DecisionAction) {
+  const rest = readList(meta, "h").filter((e) => !e.startsWith(findingId + ":"));
+  return writeList("h", [...rest, `${findingId}:${DCODE[action]}:${Math.floor(Date.now() / 1000)}`]);
 }
 
 export type WebhookLogEntry = { t: string; at: number; d: string };

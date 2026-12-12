@@ -1,53 +1,18 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
-import { TICKETS, type AV, type AiVerdict, type FixCheck, type VerdictKind } from "@/lib/data";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { TICKETS, slaFor, type Finding, type VerdictKind } from "@/lib/data";
+import { Icon, Logo, usd } from "@/components/ui";
+import { FindingCard, SourceBadge } from "@/components/console/FindingCard";
+import { BillingPanel } from "@/components/console/BillingPanel";
+import type { Billing, DecisionAction, Fix, LocalDecision, Review, Saved, Settlement, Status } from "@/components/console/types";
 
-type Review = {
-  avId: string;
-  fingerprint: string;
-  ai: AiVerdict;
-  policy: { final: VerdictKind; notes: string[] };
-  source: "live" | "offline";
-  aiError?: string;
-  billing: { billed: boolean; reason: string };
-};
-type Decision = { status: "approved" | "disputed"; message: string; reason?: string };
-type Fix = { check: FixCheck; source: "live" | "offline"; billing: { billed: boolean; reason: string } };
-type Settlement = { money: "refunded" | "charge_stands" | "refund_reversed"; message: string };
-
-type Saved = {
-  reviews: Record<string, Review>;
-  decisions: Record<string, Decision>;
-  fixes: Record<string, Fix>;
-  settlements: Record<string, Settlement>;
-  resolved: Record<string, boolean>;
-};
-
-type Billing = {
-  customer: { id: string; name: string | null; email: string | null };
-  status: string;
-  webhookLog: { t: string; at: number; d: string }[];
-  disputes: { fingerprint: string; avId: string; agentSaid: string }[];
-  subscription: { status: string; current_period_start: number | null; current_period_end: number | null } | null;
-  clock: { frozen_time: number; status: string } | null;
-  upcoming: { total: number; lines: { description: string; amount: number; quantity: number | null }[] } | null;
-  upcomingError: string | null;
-  invoices: { id: string; number: string | null; status: string | null; total: number; created: number; url: string | null | undefined; lines?: { description: string; amount: number }[] }[];
-};
-
-const empty: Saved = { reviews: {}, decisions: {}, fixes: {}, settlements: {}, resolved: {} };
-const money = (cents: number) => `${cents < 0 ? "-" : ""}$${(Math.abs(cents) / 100).toFixed(2)}`;
-const date = (t?: number | null) =>
-  t ? new Date(t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "-";
-const time = (t: number) => new Date(t * 1000).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-
-const VERDICT_LABEL: Record<VerdictKind, string> = {
-  false_positive: "Recommend: false positive (OK to merge)",
-  true_positive: "Recommend: true positive (remediate)",
-  needs_human: "Needs an AppSec decision",
-};
-const VERDICT_CLASS: Record<VerdictKind, string> = { false_positive: "fp", true_positive: "tp", needs_human: "nh" };
+const STORE = "verdict:v2";
+const empty: Saved = { reviews: {}, decisions: {}, fixes: {}, settlements: {} };
+const ALL = TICKETS.flatMap((t) => t.findings);
+// Used only for the labelled estimate in the KPI strip.
+const MANUAL_MIN = 40;
+const PREPARED_MIN = 5;
 
 async function post<T>(url: string, body: unknown): Promise<T> {
   const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -56,34 +21,56 @@ async function post<T>(url: string, body: unknown): Promise<T> {
   return data as T;
 }
 
+function statusFor(final: VerdictKind | undefined, action: DecisionAction | undefined, disputeOpen: boolean): Status {
+  switch (action) {
+    case "approve":
+      return final === "true_positive" ? { label: "Confirmed · remediate", tone: "red" } : { label: "Closed · false positive", tone: "green" };
+    case "decide_fp": return { label: "Closed · false positive", tone: "green" };
+    case "decide_tp": return { label: "Confirmed · remediate", tone: "red" };
+    case "dispute": return disputeOpen ? { label: "Disputed", tone: "amber" } : { label: "Dispute settled", tone: "grey" };
+    case "request_evidence": return { label: "Evidence requested", tone: "amber" };
+    case "accept_risk": return { label: "Risk accepted · 90d", tone: "violet" };
+    case "resolved": return { label: "Resolved · fix verified", tone: "green" };
+  }
+  if (final === "false_positive") return { label: "Agent: false positive", tone: "blue" };
+  if (final === "true_positive") return { label: "Agent: true positive", tone: "red" };
+  if (final === "needs_human") return { label: "Needs AppSec", tone: "amber" };
+  return { label: "Not reviewed", tone: "grey" };
+}
+
 export default function Console() {
   const [customer, setCustomer] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
   const [saved, setSaved] = useState<Saved>(empty);
   const [billing, setBilling] = useState<Billing | null>(null);
   const [ticketId, setTicketId] = useState(TICKETS[0].id);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [error, setError] = useState("");
   const [waitedLong, setWaitedLong] = useState(false);
+  const [guide, setGuide] = useState(false);
 
-  // Who is this? (customer id comes back from Stripe Checkout's success URL)
+  const load = useCallback((id: string) => {
+    localStorage.setItem("verdict:customer", id);
+    setCustomer(id);
+    const raw = localStorage.getItem(`${STORE}:${id}`);
+    setSaved(raw ? { ...empty, ...JSON.parse(raw) } : empty);
+  }, []);
+
+  // Who is this? The customer ID comes back from Stripe Checkout's success URL.
   useEffect(() => {
     const fromUrl = new URLSearchParams(window.location.search).get("customer");
     const id = fromUrl || localStorage.getItem("verdict:customer");
-    if (id) {
-      localStorage.setItem("verdict:customer", id);
-      setCustomer(id);
-      const raw = localStorage.getItem(`verdict:${id}`);
-      if (raw) setSaved({ ...empty, ...JSON.parse(raw) });
-    }
+    if (id) load(id);
+    setReady(true);
     const t = setTimeout(() => setWaitedLong(true), 20000);
     return () => clearTimeout(t);
-  }, []);
+  }, [load]);
 
   const persist = useCallback(
     (fn: (s: Saved) => Saved) => {
       setSaved((prev) => {
         const next = fn(prev);
-        if (customer) localStorage.setItem(`verdict:${customer}`, JSON.stringify(next));
+        if (customer) localStorage.setItem(`${STORE}:${customer}`, JSON.stringify(next));
         return next;
       });
     },
@@ -98,7 +85,7 @@ export default function Console() {
       if (res.ok) setBilling(data);
       else setError(data.error);
     } catch {
-      /* keep last state */
+      /* keep the last state */
     }
   }, [customer]);
 
@@ -109,8 +96,8 @@ export default function Console() {
     return () => clearInterval(id);
   }, [refreshBilling, billing?.status, billing?.clock?.status]);
 
-  const ticket = TICKETS.find((t) => t.id === ticketId)!;
   const active = billing?.status === "active";
+  const ticket = TICKETS.find((t) => t.id === ticketId)!;
 
   async function run(key: string, fn: () => Promise<void>) {
     setBusy((b) => ({ ...b, [key]: true }));
@@ -125,459 +112,321 @@ export default function Console() {
     }
   }
 
-  const review = (av: AV) =>
-    run(`review:${av.id}`, async () => {
-      const r = await post<Review>("/api/review", { customer, avId: av.id });
-      persist((s) => ({ ...s, reviews: { ...s.reviews, [av.id]: r } }));
-    });
-
+  const reviewOne = async (f: Finding) => {
+    const r = await post<Review>("/api/review", { customer, findingId: f.id });
+    persist((s) => ({ ...s, reviews: { ...s.reviews, [f.id]: r } }));
+  };
+  const review = (f: Finding) => run(`review:${f.id}`, () => reviewOne(f));
   const reviewAll = () =>
     run(`all:${ticket.id}`, async () => {
-      for (const av of ticket.avs) {
-        if (saved.reviews[av.id]) continue;
-        const r = await post<Review>("/api/review", { customer, avId: av.id });
-        persist((s) => ({ ...s, reviews: { ...s.reviews, [av.id]: r } }));
+      for (const f of ticket.findings) {
+        if (saved.reviews[f.id]) continue;
+        setBusy((b) => ({ ...b, [`review:${f.id}`]: true }));
+        try {
+          await reviewOne(f);
+        } finally {
+          setBusy((b) => ({ ...b, [`review:${f.id}`]: false }));
+        }
       }
     });
 
-  const decide = (av: AV, action: "approve" | "dispute", reason?: string) =>
-    run(`decide:${av.id}`, async () => {
-      const res = await post<{ message?: string; status: "approved" | "disputed"; linkedDispute?: Settlement & { avId: string } }>(
-        "/api/decision",
-        { customer, avId: av.id, action, reason, reviewer: "AppSec engineer" }
-      );
+  const decide = (f: Finding, action: DecisionAction, reason?: string) =>
+    run(`decide:${f.id}`, async () => {
+      const res = await post<{ message: string; expiresAt?: number; linkedDispute?: Settlement }>("/api/decision", {
+        customer, findingId: f.id, action, reason, reviewer: "AppSec engineer",
+      });
+      const d: LocalDecision = { action, message: res.message, reason, expiresAt: res.expiresAt, at: Math.floor(Date.now() / 1000) };
       persist((s) => {
-        const next = {
-          ...s,
-          decisions: {
-            ...s.decisions,
-            [av.id]: { status: res.status, message: action === "approve" && reason ? `${reason}.` : res.message || "", reason },
-          },
-        };
+        const next = { ...s, decisions: { ...s.decisions, [f.id]: d } };
         if (res.linkedDispute) {
-          next.settlements = { ...s.settlements, [res.linkedDispute.avId]: res.linkedDispute };
-          next.decisions[av.id].message = `Approved. Linked dispute on ${res.linkedDispute.avId} settled: ${res.linkedDispute.message}`;
+          next.settlements = { ...s.settlements, [res.linkedDispute.findingId]: res.linkedDispute };
+          d.message = `${res.message} The open dispute on ${res.linkedDispute.findingId} settled: ${res.linkedDispute.message}`;
         }
         return next;
       });
     });
 
-  const resolve = (av: AV, outcome: "code_fixed" | "accepted_fp") =>
-    run(`resolve:${av.id}`, async () => {
-      const r = saved.reviews[av.id];
+  const resolveOutcome = (f: Finding, outcome: "code_fixed" | "accepted_fp") =>
+    run(`resolve:${f.id}`, async () => {
+      const r = saved.reviews[f.id];
+      if (!r) throw new Error("Show the analysis for this finding first.");
       const res = await post<{ settlement: Settlement }>("/api/resolve", { customer, fingerprint: r.fingerprint, outcome });
-      persist((s) => ({ ...s, settlements: { ...s.settlements, [av.id]: res.settlement } }));
+      persist((s) => ({ ...s, settlements: { ...s.settlements, [f.id]: res.settlement } }));
     });
 
-  const verify = (av: AV) =>
-    run(`fix:${av.id}`, async () => {
-      const res = await post<Fix>("/api/verify-fix", { customer, avId: av.id });
-      persist((s) => ({ ...s, fixes: { ...s.fixes, [av.id]: res } }));
+  const verify = (f: Finding) =>
+    run(`fix:${f.id}`, async () => {
+      const res = await post<Fix>("/api/verify-fix", { customer, findingId: f.id });
+      persist((s) => ({ ...s, fixes: { ...s.fixes, [f.id]: res } }));
     });
 
   const advance = () => run("clock", async () => { await post("/api/clock", { customer }); });
   const sync = () => run("sync", async () => { await post("/api/sync", { customer }); });
 
-  const counts = useMemo(() => {
-    const reviews = Object.values(saved.reviews);
-    return {
-      billed: reviews.filter((r) => r.billing.billed).length,
-      free: reviews.filter((r) => !r.billing.billed).length,
-      fixes: Object.values(saved.fixes).filter((f) => f.billing.billed).length,
-    };
-  }, [saved]);
+  // Server state first (it follows the workspace to any device), browser state for the detail.
+  const view = useMemo(() => {
+    const out: Record<string, {
+      final?: VerdictKind; serverVerdict?: VerdictKind; action?: DecisionAction; at?: number;
+      disputeOpen: boolean; status: Status;
+    }> = {};
+    for (const f of ALL) {
+      const review = saved.reviews[f.id];
+      const serverVerdict = billing?.reviewed.find((r) => r.findingId === f.id)?.verdict;
+      const final = review?.policy.final ?? serverVerdict;
+      const server = billing?.decisions.find((d) => d.findingId === f.id);
+      const action = server?.action ?? saved.decisions[f.id]?.action;
+      const disputeOpen = !!billing?.disputes.some(
+        (d) => d.findingId === f.id || (!!review && d.fingerprint === review.fingerprint)
+      );
+      out[f.id] = { final, serverVerdict, action, at: server?.at, disputeOpen, status: statusFor(final, action, disputeOpen) };
+    }
+    return out;
+  }, [saved, billing]);
 
-  if (!customer) {
-    return (
-      <main className="landing">
-        <div className="logo">Ver<span>dict</span></div>
-        <p>No workspace yet. <a href="/">Subscribe first</a>, then you will land back here.</p>
-      </main>
-    );
-  }
+  const kpi = useMemo(() => {
+    const billed = billing?.reviewed.length ?? 0;
+    const rescans = Object.values(saved.reviews).filter(
+      (r) => !r.billing.billed && r.billing.firstSeenAs && r.billing.firstSeenAs !== r.findingId
+    ).length;
+    const decisions = billing?.decisions ?? [];
+    const approve = decisions.filter((d) => d.action === "approve").length;
+    const dispute = decisions.filter((d) => d.action === "dispute").length;
+    const awaiting = ALL.filter((f) => view[f.id]?.final && !view[f.id]?.action).length;
+    const openTp = ALL.filter((f) => {
+      const v = view[f.id];
+      return v && (v.action === "decide_tp" || (v.action === "approve" && v.final === "true_positive"));
+    });
+    const nearest = openTp.length ? Math.min(...openTp.map((f) => slaFor(f).left)) : null;
+    const injections = Object.values(saved.reviews).filter((r) => r.injection.length).length;
+    return {
+      billed, rescans, approve, dispute, awaiting, openTp: openTp.length, nearest, injections,
+      agreement: approve + dispute ? Math.round((approve / (approve + dispute)) * 100) : null,
+      savedHours: ((billed + rescans) * (MANUAL_MIN - PREPARED_MIN)) / 60,
+    };
+  }, [billing, saved, view]);
+
+  if (!ready) return <div className="console-loading"><span className="spin dark" /></div>;
+  if (!customer) return <NoWorkspace onOpen={load} />;
+
+  const allReviewed = ticket.findings.every((f) => saved.reviews[f.id]);
 
   return (
-    <>
-      <header className="topbar">
-        <div className="logo">Ver<span>dict</span></div>
-        <span className="muted">AppSec console</span>
-        <span className="demo-pill">HACKATHON / SANDBOX</span>
-        <div className="spacer" />
-        {billing && <span className="muted small">{billing.customer.name} · {billing.customer.email}</span>}
-        <StatusPill status={billing?.status} />
+    <div className="console">
+      <header className="ctop">
+        <a href="/" aria-label="Verdict home"><Logo /></a>
+        <span className="ctop-div" />
+        <div className="ctop-ws">
+          <span className="ctop-label">AppSec console</span>
+          <b>{billing?.customer.name ?? "Workspace"}</b>
+        </div>
+        <span className="sandbox-badge">Sandbox · test mode</span>
+        <span className="spacer" />
         {billing?.clock && (
-          <span className="pill grey" title="Stripe test clock time for this customer">
-            {billing.clock.status === "advancing" ? "Clock moving..." : `Clock: ${date(billing.clock.frozen_time)}`}
+          <span className="ctop-clock" title="Stripe test clock time for this customer">
+            <Icon.Clock size={14} />{" "}
+            {billing.clock.status === "advancing"
+              ? "Clock moving…"
+              : new Date(billing.clock.frozen_time * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}
           </span>
         )}
+        <AccountStatus status={billing?.status} />
+        <button className="btn sm" onClick={() => setGuide(!guide)} aria-expanded={guide}><Icon.Book size={14} /> Demo guide</button>
       </header>
 
       {billing && billing.status !== "active" && (
-        <div className={`banner ${billing.status === "past_due" ? "red" : "amber"}`}>
-          {billing.status === "past_due"
-            ? "Payment failed (from Stripe's invoice.payment_failed webhook). New reviews are paused."
-            : "Waiting for Stripe's checkout.session.completed webhook to unlock this workspace..."}
+        <div className={`cbanner ${billing.status === "past_due" ? "red" : "amber"}`}>
+          {billing.status === "past_due" ? <Icon.Alert size={16} /> : <span className="spin dark" />}
+          <span>
+            {billing.status === "past_due"
+              ? "Payment failed (Stripe's invoice.payment_failed webhook). New reviews are paused."
+              : billing.status === "canceled"
+                ? "This subscription was cancelled."
+                : "Waiting for Stripe's checkout.session.completed webhook to unlock this workspace…"}
+          </span>
           {waitedLong && billing.status === "pending" && (
-            <> <button className="btn small" onClick={sync} disabled={busy.sync}>Webhook late? Check Stripe directly</button></>
+            <button className="btn sm" onClick={sync} disabled={busy.sync}>Webhook late? Check Stripe directly</button>
           )}
         </div>
       )}
-      {error && <div className="banner red">{error}</div>}
+      {error && (
+        <div className="cbanner red" role="alert">
+          <Icon.Alert size={16} /><span>{error}</span>
+          <button className="link-btn" onClick={() => setError("")}>Dismiss</button>
+        </div>
+      )}
 
-      <div className="layout">
-        {/* Tickets */}
-        <aside className="panel">
-          <h2>Tickets</h2>
+      <section className="kpis" aria-label="Team metrics">
+        <div className="kpi">
+          <span>Findings reviewed</span>
+          <b>{kpi.billed}</b>
+          <small>{kpi.rescans ? `+${kpi.rescans} re-scan${kpi.rescans > 1 ? "s" : ""} not billed` : "billed once each"}</small>
+        </div>
+        <div className="kpi">
+          <span>AppSec agreed with agent</span>
+          <b>{kpi.agreement === null ? "–" : `${kpi.agreement}%`}</b>
+          <small>{kpi.approve} approved · {kpi.dispute} disputed</small>
+        </div>
+        <div className="kpi">
+          <span>Awaiting AppSec</span>
+          <b>{kpi.awaiting}</b>
+          <small>{kpi.injections ? `${kpi.injections} injection attempt${kpi.injections > 1 ? "s" : ""} caught` : "agent recommends, people decide"}</small>
+        </div>
+        <div className="kpi">
+          <span>Open true positives</span>
+          <b>{kpi.openTp}</b>
+          <small>{kpi.nearest === null ? "no SLA clock running" : `nearest SLA ${kpi.nearest}d`}</small>
+        </div>
+        <div className="kpi">
+          <span>Est. AppSec time saved</span>
+          <b>{kpi.savedHours.toFixed(1)}h</b>
+          <small>assumes {MANUAL_MIN} → {PREPARED_MIN} min per case</small>
+        </div>
+        <div className="kpi kpi-accent">
+          <span>This period (Stripe)</span>
+          <b>{billing?.upcoming ? usd(billing.upcoming.total) : "–"}</b>
+          <small>upcoming invoice, live</small>
+        </div>
+      </section>
+
+      <div className="cgrid">
+        <nav className="queue" aria-label="Tickets">
+          <div className="panel-head"><h2>Disputed tickets</h2><span className="muted">{ALL.length} findings</span></div>
           {TICKETS.map((t) => {
-            const done = t.avs.filter((a) => saved.reviews[a.id]).length;
+            const done = t.findings.filter((f) => view[f.id]?.final).length;
+            const decided = t.findings.filter((f) => view[f.id]?.action).length;
+            const on = t.id === ticketId;
             return (
-              <button key={t.id} className={`ticket-btn ${t.id === ticketId ? "active" : ""}`} onClick={() => setTicketId(t.id)}>
-                <div className="row"><strong>{t.id}</strong><span className="spacer" /><span className="small muted">{done}/{t.avs.length}</span></div>
-                <div>{t.app}</div>
-                <div className="small muted">{t.release} · {t.avs.length} AV IDs</div>
-              </button>
+              <div key={t.id} className={`qticket ${on ? "on" : ""}`}>
+                <button className="qticket-btn" onClick={() => setTicketId(t.id)} aria-current={on}>
+                  <span className="qticket-top"><b>{t.id}</b><SourceBadge system={t.source} /></span>
+                  <span className="qticket-app">{t.app}</span>
+                  <span className="qticket-rel">{t.release}</span>
+                  <span className="qprog"><i style={{ width: `${(done / t.findings.length) * 100}%` }} /></span>
+                  <span className="qticket-count">{done}/{t.findings.length} reviewed · {decided} decided</span>
+                </button>
+                {on && (
+                  <ul className="qfindings">
+                    {t.findings.map((f) => (
+                      <li key={f.id}>
+                        <a href={`#f-${f.id}`}>
+                          <i className={`dot sev-dot-${f.severity}`} />
+                          <code>{f.source.record}</code>
+                          <span className={`qstatus tone-${view[f.id]?.status.tone}`}>{view[f.id]?.status.label}</span>
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             );
           })}
-          <p className="small muted">Demo data: sample services written for this demo. No real company code.</p>
-        </aside>
+          <p className="queue-note">Synthetic sample services written for this demo. No real company code.</p>
+        </nav>
 
-        {/* Ticket detail */}
-        <section>
-          <div className="panel" style={{ marginBottom: 14 }}>
-            <div className="row">
-              <div>
-                <h2 style={{ marginBottom: 2 }}>{ticket.id}</h2>
-                <div style={{ fontSize: 18, fontWeight: 700 }}>{ticket.app} · {ticket.release}</div>
-                <div className="muted small">The dev team says these AV IDs are false positives. AppSec decides.</div>
-                {ticket.note && <div className="small" style={{ marginTop: 6 }}><span className="pill amber">Re-scan</span> {ticket.note}</div>}
+        <main className="cmain">
+          <section className="thead">
+            <div className="thead-main">
+              <div className="thead-ids">
+                <SourceBadge system={ticket.source} />
+                <span className="muted">Jira · {ticket.id}</span>
               </div>
-              <div className="spacer" />
-              <button className="btn primary" onClick={reviewAll} disabled={!active || busy[`all:${ticket.id}`]}>
-                {busy[`all:${ticket.id}`] ? "Agent reviewing..." : "Review all AV IDs with agent"}
-              </button>
+              <h1>{ticket.app} <span>{ticket.release}</span></h1>
+              <p>
+                {ticket.requestedBy} disputes {ticket.findings.length} findings as false positives. The agent prepares each
+                case; AppSec decides.
+              </p>
+              {ticket.note && <div className="rescan-note"><Icon.Fingerprint size={14} /> <span><b>Re-scan.</b> {ticket.note}</span></div>}
             </div>
-          </div>
-
-          {ticket.avs.map((av) => (
-            <AvCard
-              key={av.id}
-              av={av}
-              review={saved.reviews[av.id]}
-              decision={saved.decisions[av.id]}
-              fix={saved.fixes[av.id]}
-              settlement={saved.settlements[av.id]}
-              resolved={!!saved.resolved[av.id]}
-              disputedOpen={!!billing?.disputes.some((d) => d.avId === av.id)}
-              active={active}
-              busy={busy}
-              onReview={() => review(av)}
-              onDecide={(action, reason) => decide(av, action, reason)}
-              onResolve={(o) => resolve(av, o)}
-              onVerify={() => verify(av)}
-              onResolved={() => persist((s) => ({ ...s, resolved: { ...s.resolved, [av.id]: true } }))}
-            />
-          ))}
-        </section>
-
-        {/* Billing */}
-        <aside className="panel">
-          <h2>Billing (live from Stripe)</h2>
-          <div className="small">
-            Plan: $99/month + $1.00 per AV ID reviewed (tiered) + $0.50 per fix verified
-          </div>
-          <div className="row small" style={{ marginTop: 8 }}>
-            <span className="chip billed">{counts.billed} AV reviews billed</span>
-            <span className="chip free">{counts.free} re-scans not billed</span>
-            <span className="chip billed">{counts.fixes} fixes billed</span>
-          </div>
-
-          <div className="section">
-            <div className="row">
-              <strong>Upcoming invoice</strong>
-              <span className="spacer" />
-              <span className="small muted">
-                {billing?.subscription ? `${date(billing.subscription.current_period_start)} to ${date(billing.subscription.current_period_end)}` : ""}
-              </span>
-            </div>
-            {billing?.upcoming ? (
-              <>
-                <table className="lines">
-                  <tbody>
-                    {billing.upcoming.lines.map((l, i) => (
-                      <tr key={i}><td>{l.description}</td><td className="amt">{money(l.amount)}</td></tr>
-                    ))}
-                  </tbody>
-                </table>
-                <div className="total"><span>Total so far</span><span>{money(billing.upcoming.total)}</span></div>
-                <p className="small muted">Usage reaches Stripe within a few seconds to a minute.</p>
-              </>
-            ) : (
-              <p className="small muted">{billing?.clock?.status === "advancing" ? "Stripe is closing the month..." : billing?.upcomingError || "Loading..."}</p>
-            )}
-            <button className="btn" style={{ marginTop: 8, width: "100%", justifyContent: "center" }} onClick={advance}
-              disabled={!active || busy.clock || billing?.clock?.status === "advancing"}>
-              Jump to month end (test clock)
+            <button className="btn primary lg" onClick={reviewAll} disabled={!active || busy[`all:${ticket.id}`] || allReviewed}>
+              {busy[`all:${ticket.id}`]
+                ? <><span className="spin" /> Agent reviewing…</>
+                : allReviewed ? <><Icon.Check size={16} /> All reviewed</> : <><Icon.Spark size={16} /> Review all with agent</>}
             </button>
-            <p className="small muted">Stripe closes the period, invoices the meters and charges the saved card. The webhook then logs it below.</p>
-          </div>
+          </section>
 
-          <div className="section">
-            <strong>Invoices</strong>
-            <table className="lines">
-              <tbody>
-                {billing?.invoices.map((i, n) => (
-                  <Fragment key={i.id}>
-                    <tr>
-                      <td>{i.number || "Draft"} · {date(i.created)}<br /><StatusPill status={i.status || ""} invoice /></td>
-                      <td className="amt">{money(i.total)}<br />{i.url && <a href={i.url} target="_blank" rel="noreferrer" className="small">View</a>}</td>
-                    </tr>
-                    {n === 0 && (i.lines?.length ?? 0) > 1 && i.lines!.map((l, k) => (
-                      <tr key={k} className="inv-line"><td>{l.description}</td><td className="amt">{money(l.amount)}</td></tr>
-                    ))}
-                  </Fragment>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          {ticket.findings.map((f) => {
+            const v = view[f.id];
+            const r = saved.reviews[f.id];
+            return (
+              <FindingCard
+                key={f.id}
+                finding={f}
+                review={r}
+                serverVerdict={v?.serverVerdict}
+                decision={v?.action ? { action: v.action, at: v.at ?? 0 } : undefined}
+                local={saved.decisions[f.id]}
+                fix={saved.fixes[f.id]}
+                fixVerified={!!(r && billing?.fixesVerified.includes(r.fingerprint))}
+                settlement={saved.settlements[f.id]}
+                disputeOpen={v?.disputeOpen ?? false}
+                status={v?.status ?? { label: "Not reviewed", tone: "grey" }}
+                active={active}
+                busy={busy}
+                onReview={() => review(f)}
+                onDecide={(a, reason) => decide(f, a, reason)}
+                onResolveOutcome={(o) => resolveOutcome(f, o)}
+                onVerify={() => verify(f)}
+              />
+            );
+          })}
+        </main>
 
-          <div className="section">
-            <strong>Webhook log</strong>
-            <ul className="log small" style={{ paddingLeft: 16 }}>
-              {billing?.webhookLog.length ? billing.webhookLog.map((w, i) => (
-                <li key={i}><code>{w.t}</code> · {time(w.at)}<br /><span className="muted">{w.d}</span></li>
-              )) : <li className="muted">No webhooks received yet.</li>}
-            </ul>
-          </div>
-
-          {!!billing?.disputes.length && (
-            <div className="section">
-              <strong>Open disputes</strong>
-              <ul className="small" style={{ paddingLeft: 16 }}>
-                {billing.disputes.map((d) => (
-                  <li key={d.fingerprint}>{d.avId}: agent said {d.agentSaid.replace("_", " ")}. Charge held until the outcome is known.</li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </aside>
+        <BillingPanel billing={billing} active={active} busy={!!busy.clock} onAdvance={advance} />
       </div>
-      <DemoGuide />
-    </>
-  );
-}
 
-function DemoGuide() {
-  const [open, setOpen] = useState(false);
-
-  if (!open) {
-    return (
-      <button
-        className="demo-guide-launcher"
-        onClick={() => setOpen(true)}
-        aria-expanded={false}
-        aria-controls="demo-guide-panel"
-      >
-        Demo guide
-      </button>
-    );
-  }
-
-  return (
-    <aside className="demo-guide-panel" id="demo-guide-panel" aria-labelledby="demo-guide-title">
-      <div className="demo-guide-heading">
-        <div>
-          <div className="demo-guide-kicker">VERDICT WALKTHROUGH</div>
-          <h2 id="demo-guide-title">What to do and what to show</h2>
-        </div>
-        <button className="demo-guide-close" onClick={() => setOpen(false)} aria-label="Collapse demo guide" title="Collapse demo guide">
-          ×
-        </button>
-      </div>
-      <p className="demo-guide-intro">
-        Triage sample security findings with AI evidence, human decisions, and Stripe test billing.
-      </p>
-      <ol className="demo-guide-steps">
-        <li>
-          <strong>Choose a ticket</strong>
-          <p><b>Do:</b> Select a Jira ticket from the left. <b>Observe:</b> Sample AV IDs, scanner type, severity, code, and the developer&apos;s claim.</p>
-        </li>
-        <li>
-          <strong>Review the findings</strong>
-          <p><b>Do:</b> Click <b>Review all AV IDs with agent</b>, or review one finding. <b>Observe:</b> Recommendations, confidence, code evidence, remediation, and a draft ticket comment.</p>
-        </li>
-        <li>
-          <strong>Make the human decision</strong>
-          <p><b>Do:</b> Assess the recommendation and approve, classify, or dispute it. <b>Observe:</b> The decision is recorded; high and critical findings stay with a human.</p>
-        </li>
-        <li>
-          <strong>Verify a fix</strong>
-          <p><b>Do:</b> On an approved true positive, choose <b>Verify fix with agent</b>. <b>Observe:</b> The fix analysis, remaining risks, and resolution control.</p>
-        </li>
-        <li>
-          <strong>Show usage and invoices</strong>
-          <p><b>Do:</b> Point to the billing panel. Optionally click <b>Jump to month end</b> to advance the test clock. <b>Observe:</b> Usage, invoice, and webhook updates. This is sandbox-only.</p>
-        </li>
-      </ol>
-      <p className="demo-guide-note">These are synthetic demo tickets, not findings from a connected repository. No real payment is taken in Stripe Sandbox.</p>
-    </aside>
-  );
-}
-
-function StatusPill({ status, invoice }: { status?: string; invoice?: boolean }) {
-  if (!status) return <span className="pill grey">...</span>;
-  const map: Record<string, string> = {
-    active: "green", paid: "green", pending: "amber", open: "amber", draft: "grey",
-    past_due: "red", uncollectible: "red", canceled: "grey", void: "grey",
-  };
-  const label = invoice ? status : status === "active" ? "Active" : status === "pending" ? "Awaiting webhook" : status.replace("_", " ");
-  return <span className={`pill ${map[status] || "grey"}`}>{label}</span>;
-}
-
-function AvCard(props: {
-  av: AV;
-  review?: Review;
-  decision?: Decision;
-  fix?: Fix;
-  settlement?: Settlement;
-  resolved: boolean;
-  disputedOpen: boolean;
-  active: boolean;
-  busy: Record<string, boolean>;
-  onReview: () => void;
-  onDecide: (action: "approve" | "dispute", reason?: string) => void;
-  onResolve: (o: "code_fixed" | "accepted_fp") => void;
-  onVerify: () => void;
-  onResolved: () => void;
-}) {
-  const { av, review, decision, fix, settlement, resolved, disputedOpen, active, busy } = props;
-  const [showCode, setShowCode] = useState(true);
-  const [disputing, setDisputing] = useState(false);
-  const [reason, setReason] = useState("");
-  const sevClass = av.severity === "critical" || av.severity === "high" ? "red" : av.severity === "medium" ? "amber" : "grey";
-  const final = review?.policy.final;
-  const isTp = final === "true_positive";
-
-  return (
-    <div className="av">
-      <div className="av-head">
-        <span className="av-id">{av.id}</span>
-        <span className="pill">{av.scanner}</span>
-        <span className={`pill ${sevClass}`}>{av.severity}</span>
-        <strong>{av.title}</strong>
-        <span className="spacer" />
-        {resolved && <span className="pill green">Resolved</span>}
-      </div>
-      <div className="small muted" style={{ marginTop: 4 }}>
-        {av.ruleId} · {av.cwe} · <code>{av.file}:{av.line}</code>{" "}
-        <button className="btn small" onClick={() => setShowCode(!showCode)}>{showCode ? "Hide code" : "Show code"}</button>
-      </div>
-      {showCode && <pre className="code">{av.code}</pre>}
-      <div className="claim"><strong>Developer&rsquo;s claim:</strong> &ldquo;{av.devClaim}&rdquo;</div>
-
-      {!review && (
-        <button className="btn primary" onClick={props.onReview} disabled={!active || busy[`review:${av.id}`]}>
-          {busy[`review:${av.id}`] ? "Agent reviewing..." : "Review with agent"}
-        </button>
-      )}
-
-      {review && final && (
-        <div className={`verdict ${VERDICT_CLASS[final]}`}>
-          <div className="row">
-            <h4>{VERDICT_LABEL[final]}</h4>
-            <span className="spacer" />
-            <span className="small muted">confidence {Math.round(review.ai.confidence * 100)}%</span>
-            <span className={`pill ${review.source === "live" ? "green" : "grey"}`} title={review.aiError || ""}>
-              {review.source === "live" ? "Live AI" : "Cached analysis (AI offline)"}
-            </span>
-          </div>
-          {final !== review.ai.verdict && (
-            <div className="small"><strong>Agent&rsquo;s own view:</strong> {review.ai.verdict.replace("_", " ")}</div>
-          )}
-          <div>{review.ai.summary}</div>
-          {!!review.ai.evidence.length && (
-            <ul className="small">
-              {review.ai.evidence.map((e, i) => <li key={i}>{e.claim} <span className="muted">({e.code_reference})</span></li>)}
-            </ul>
-          )}
-          {review.ai.remediation && <div className="small"><strong>Fix:</strong> {review.ai.remediation}</div>}
-          <div className="jira small"><strong>Draft ticket comment:</strong> {review.ai.jira_comment}</div>
-          <ul className="notes">{review.policy.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>
-          <span className={`chip ${review.billing.billed ? "billed" : "free"}`}>{review.billing.reason}</span>
-
-          {/* AppSec decision */}
-          {!decision && final !== "needs_human" && (
-            <div className="row" style={{ marginTop: 10 }}>
-              <button className="btn" onClick={() => props.onDecide("approve")} disabled={busy[`decide:${av.id}`]}>Approve</button>
-              <button className="btn danger" onClick={() => setDisputing(!disputing)}>Dispute</button>
-            </div>
-          )}
-          {!decision && final === "needs_human" && (
-            <div className="row" style={{ marginTop: 10 }}>
-              <span className="small muted">AppSec decides:</span>
-              <button className="btn" onClick={() => props.onDecide("approve", "AppSec decided: false positive")} disabled={busy[`decide:${av.id}`]}>False positive</button>
-              <button className="btn danger" onClick={() => props.onDecide("approve", "AppSec decided: true positive")} disabled={busy[`decide:${av.id}`]}>True positive</button>
-            </div>
-          )}
-          {disputing && !decision && (
-            <div className="box">
-              <div className="small muted">Disputing does not refund anything. The charge stays until the real outcome shows who was right.</div>
-              <textarea className="input" rows={2} placeholder="Reason (goes in the audit trail)" value={reason} onChange={(e) => setReason(e.target.value)} style={{ marginTop: 6 }} />
-              <button className="btn danger small" style={{ marginTop: 6 }} onClick={() => props.onDecide("dispute", reason)} disabled={busy[`decide:${av.id}`]}>
-                Submit dispute
-              </button>
-            </div>
-          )}
-          {decision && (
-            <div className="box small">
-              <span className={`pill ${decision.status === "approved" ? "green" : "red"}`}>{decision.status}</span> {decision.message}
-            </div>
-          )}
-
-          {/* Outcome of a dispute */}
-          {decision?.status === "disputed" && disputedOpen && !settlement && (
-            <div className="box small">
-              <strong>What happened next?</strong> <span className="muted">In production this comes from the next scan and the ticket; here you trigger it.</span>
-              <div className="row" style={{ marginTop: 6 }}>
-                <button className="btn small" onClick={() => props.onResolve("code_fixed")} disabled={busy[`resolve:${av.id}`]}>
-                  Dev changed the code, finding gone
-                </button>
-                <button className="btn small" onClick={() => props.onResolve("accepted_fp")} disabled={busy[`resolve:${av.id}`]}>
-                  Closed as false positive, code unchanged
-                </button>
-              </div>
-            </div>
-          )}
-          {settlement && (
-            <span className={`chip ${settlement.money === "refunded" ? "refund" : "billed"}`}>{settlement.message}</span>
-          )}
-
-          {/* Fix verification for true positives */}
-          {isTp && av.fixedCode && decision?.status === "approved" && (
-            <div className="box">
-              <strong className="small">Developer submitted a fix</strong>
-              <pre className="code">{av.fixedCode}</pre>
-              {!fix ? (
-                <button className="btn primary small" onClick={props.onVerify} disabled={busy[`fix:${av.id}`]}>
-                  {busy[`fix:${av.id}`] ? "Agent checking fix..." : "Verify fix with agent"}
-                </button>
-              ) : (
-                <div className={`verdict ${fix.check.fixed ? "fp" : "tp"}`}>
-                  <h4>{fix.check.fixed ? "Fix verified" : "Fix does not close the issue"}</h4>
-                  <div className="small">{fix.check.summary}</div>
-                  {!!fix.check.remaining_risks.length && (
-                    <ul className="small">{fix.check.remaining_risks.map((r, i) => <li key={i}>{r}</li>)}</ul>
-                  )}
-                  <div className="jira small"><strong>Draft ticket comment:</strong> {fix.check.jira_comment}</div>
-                  <span className={`chip ${fix.billing.billed ? "billed" : "free"}`}>{fix.billing.reason}</span>
-                  {fix.check.fixed && !resolved && (
-                    <div><button className="btn small" style={{ marginTop: 8 }} onClick={props.onResolved}>AppSec: mark resolved</button></div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+      {guide && <DemoGuide onClose={() => setGuide(false)} />}
     </div>
+  );
+}
+
+function AccountStatus({ status }: { status?: string }) {
+  const map: Record<string, [string, string]> = {
+    active: ["Active", "green"], pending: ["Awaiting webhook", "amber"], past_due: ["Past due", "red"], canceled: ["Cancelled", "grey"],
+  };
+  const [label, tone] = map[status ?? ""] ?? ["Loading", "grey"];
+  return <span className={`status status-${tone}`}><i className="status-dot" />{label}</span>;
+}
+
+function NoWorkspace({ onOpen }: { onOpen: (id: string) => void }) {
+  const [id, setId] = useState("");
+  const valid = /^cus_[A-Za-z0-9]+$/.test(id.trim());
+  return (
+    <main className="noworkspace">
+      <div className="nw-card">
+        <Logo />
+        <h1>No workspace on this device yet</h1>
+        <p>Start a sandbox subscription with Stripe Checkout and you&apos;ll land back here with three sample tickets.</p>
+        <a className="btn primary lg" href="/#start">Start a sandbox workspace <Icon.Arrow size={16} /></a>
+        <div className="nw-or"><span>or reopen one</span></div>
+        <form className="nw-form" onSubmit={(e) => { e.preventDefault(); if (valid) onOpen(id.trim()); }}>
+          <input className="input" placeholder="Workspace ID (cus_…)" value={id} onChange={(e) => setId(e.target.value)} aria-label="Workspace ID" />
+          <button className="btn" disabled={!valid}>Open</button>
+        </form>
+        <p className="hint">Decisions and billing are stored in Stripe, so they follow the workspace to any device.</p>
+      </div>
+    </main>
+  );
+}
+
+function DemoGuide({ onClose }: { onClose: () => void }) {
+  return (
+    <aside className="guide" aria-labelledby="guide-title">
+      <div className="guide-head">
+        <div>
+          <span className="eyebrow">Walkthrough</span>
+          <h2 id="guide-title">What to click and what to show</h2>
+        </div>
+        <button className="icon-btn" onClick={onClose} aria-label="Close the demo guide"><Icon.X size={16} /></button>
+      </div>
+      <ol>
+        <li><b>Review a ticket.</b> Click <em>Review all with agent</em> on JIRA-4812. Each finding gets quoted evidence, four policy checks and a draft comment.</li>
+        <li><b>Show the guardrails.</b> AVIT0010423 is high severity, so it is held for a human. On JIRA-4830, DD-8820 has a comment telling the AI what to say: it is caught and ignored.</li>
+        <li><b>Decide like AppSec.</b> Approve, dispute with a reason, send back for evidence or accept the risk. Each decision shows the write-back it would make to ServiceNow or DefectDojo.</li>
+        <li><b>Verify a fix.</b> Approve the true positive AVIT0010425, then <em>Verify fix with agent</em> and mark it resolved.</li>
+        <li><b>Re-scans are free.</b> Open JIRA-4877: the same code under new AVIT numbers, so nothing is billed.</li>
+        <li><b>Close the month.</b> <em>Jump to month end</em> moves the Stripe test clock. The invoice is charged and the webhook logs it.</li>
+      </ol>
+      <p className="guide-note">Synthetic tickets and Stripe test mode only. No real payment is taken.</p>
+    </aside>
   );
 }

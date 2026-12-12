@@ -1,5 +1,6 @@
 import type Stripe from "stripe";
 import { stripe, METERS, LOOKUP } from "@/lib/stripe";
+import { PLATFORM_CENTS, REVIEW_TIERS, FIX_CENTS } from "@/lib/pricing";
 
 // One-time, idempotent setup of everything Verdict needs in Stripe.
 // Protected by SETUP_TOKEN so only the owner can run it.
@@ -22,7 +23,12 @@ export async function POST(req: Request) {
       const found = existing.data.find((x) => x.event_name === m.event_name);
       if (found) {
         meterIds[m.event_name] = found.id;
-        log.push(`Meter '${m.event_name}' already exists`);
+        if (found.display_name !== m.display_name) {
+          await s.billing.meters.update(found.id, { display_name: m.display_name });
+          log.push(`Renamed meter '${m.event_name}' to '${m.display_name}'`);
+        } else {
+          log.push(`Meter '${m.event_name}' already exists`);
+        }
       } else {
         const created = await s.billing.meters.create({
           display_name: m.display_name,
@@ -45,40 +51,39 @@ export async function POST(req: Request) {
       description: string;
       price: Omit<Stripe.PriceCreateParams, "product" | "lookup_key" | "transfer_lookup_key">;
       log: string;
+      formerNames?: string[];
     }[] = [
       {
         lookup: LOOKUP.platform,
         product: "Verdict platform",
         description: "Workspace, scanner and Jira integrations, audit trail.",
-        price: { nickname: "Platform fee", currency: "usd", unit_amount: 9900, recurring: { interval: "month" } },
+        price: { nickname: "Platform fee", currency: "usd", unit_amount: PLATFORM_CENTS, recurring: { interval: "month" } },
         log: "platform fee $99/month",
       },
       {
         lookup: LOOKUP.avReview,
-        product: "AV IDs reviewed",
-        description: "Each scanner finding the agent reviews. A finding re-reported in a later scan is never billed again.",
+        product: "Findings reviewed",
+        formerNames: ["AV IDs reviewed"],
+        description:
+          "Each scanner finding the agent reviews (a ServiceNow AVIT, DefectDojo finding, Jira issue...). A finding re-reported in a later scan is never billed again.",
         price: {
-          nickname: "AV ID reviewed",
+          nickname: "Finding reviewed",
           currency: "usd",
           billing_scheme: "tiered",
           tiers_mode: "graduated",
-          tiers: [
-            { up_to: 1000, unit_amount: 100 },
-            { up_to: 5000, unit_amount: 60 },
-            { up_to: "inf", unit_amount: 40 },
-          ],
+          tiers: REVIEW_TIERS.map((t) => ({ up_to: t.upTo ?? "inf", unit_amount: t.cents })),
           recurring: { interval: "month", usage_type: "metered", meter: meterIds[METERS.avReviewed.event_name] },
         },
-        log: "AV review, tiered $1.00 / $0.60 / $0.40",
+        log: `finding review, tiered ${REVIEW_TIERS.map((t) => `$${(t.cents / 100).toFixed(2)}`).join(" / ")}`,
       },
       {
         lookup: LOOKUP.fixVerify,
         product: "Fixes verified",
-        description: "Each remediation the agent checks before AppSec closes the AV.",
+        description: "Each remediation the agent checks before AppSec closes the finding.",
         price: {
           nickname: "Fix verified",
           currency: "usd",
-          unit_amount: 50,
+          unit_amount: FIX_CENTS,
           recurring: { interval: "month", usage_type: "metered", meter: meterIds[METERS.fixVerified.event_name] },
         },
         log: "fix verification $0.50 each",
@@ -93,6 +98,17 @@ export async function POST(req: Request) {
     for (const item of items) {
       const price = current.data.find((p) => p.lookup_key === item.lookup);
       const product = price?.product as Stripe.Product | undefined;
+      if (price && product && item.formerNames?.includes(product.name)) {
+        // Same price, new customer-facing name: rename in place so usage history is kept.
+        await s.products.update(product.id, {
+          name: item.product,
+          description: item.description,
+          ...(product.tax_code ? {} : { tax_code: SAAS_TAX_CODE }),
+        });
+        await s.prices.update(price.id, { nickname: item.price.nickname });
+        log.push(`Renamed '${product.name}' to '${item.product}' (price and usage kept)`);
+        continue;
+      }
       if (price && product?.name === item.product) {
         if (!product.tax_code) {
           await s.products.update(product.id, { tax_code: SAAS_TAX_CODE });
@@ -126,17 +142,23 @@ export async function POST(req: Request) {
     if (webhookUrl) {
       const hooks = await s.webhookEndpoints.list({ limit: 100 });
       const found = hooks.data.find((h) => h.url === webhookUrl);
+      const events: Stripe.WebhookEndpointCreateParams.EnabledEvent[] = [
+        "checkout.session.completed",
+        "invoice.paid",
+        "invoice.payment_failed",
+        "customer.subscription.updated",
+        "customer.subscription.deleted",
+      ];
       if (found) {
+        if (events.some((e) => !found.enabled_events.includes(e))) {
+          await s.webhookEndpoints.update(found.id, { enabled_events: events });
+          log.push(`Updated the events sent to ${webhookUrl} (the signing secret is unchanged)`);
+        }
         log.push(`Webhook endpoint already exists for ${webhookUrl} (its secret is in the Stripe Dashboard)`);
       } else {
         const hook = await s.webhookEndpoints.create({
           url: webhookUrl,
-          enabled_events: [
-            "checkout.session.completed",
-            "invoice.paid",
-            "invoice.payment_failed",
-            "customer.subscription.deleted",
-          ],
+          enabled_events: events,
           description: "Verdict demo",
         });
         webhookSecret = hook.secret ?? null;

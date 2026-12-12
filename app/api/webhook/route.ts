@@ -55,6 +55,21 @@ export async function POST(req: Request) {
         detail = `Payment failed for invoice ${inv.number ?? ""}. New reviews paused.`;
         break;
       }
+      case "customer.subscription.updated": {
+        // Catches a subscription that recovers from (or falls into) past_due outside an invoice event.
+        const sub = event.data.object as Stripe.Subscription;
+        const next = ["active", "trialing"].includes(sub.status)
+          ? "active"
+          : ["past_due", "unpaid"].includes(sub.status)
+            ? "past_due"
+            : null;
+        if (!next || next === status || status === "pending") {
+          return Response.json({ received: true, ignored: `subscription ${sub.status}` });
+        }
+        status = next;
+        detail = next === "active" ? "Subscription active again. Reviews resumed." : "Subscription past due. New reviews paused.";
+        break;
+      }
       case "customer.subscription.deleted":
         status = "canceled";
         detail = "Subscription cancelled.";

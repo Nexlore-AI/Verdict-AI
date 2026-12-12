@@ -1,15 +1,17 @@
 import { stripe, getCustomer, fingerprint, readList, writeList, verdictCode, METERS } from "@/lib/stripe";
-import { findAv } from "@/lib/data";
+import { findFinding } from "@/lib/data";
 import { reviewFinding, applyPolicy } from "@/lib/ai";
 
-// The agent reviews one AV ID. Each new finding is billed once through the
-// av_reviewed meter; a finding re-reported under a new AV ID is never billed again.
+// The agent reviews one finding. Each new finding is billed once through the meter;
+// a finding re-reported under a new record ID (new AVIT, new scanner ID) is never billed again.
 export async function POST(req: Request) {
   try {
-    const { customer: customerId, avId } = await req.json();
-    const found = findAv(avId);
-    if (!found) return Response.json({ error: "Unknown AV ID" }, { status: 404 });
-    const { av } = found;
+    const body = await req.json();
+    const customerId: string = body.customer;
+    const findingId: string = body.findingId ?? body.avId;
+    const found = findFinding(findingId);
+    if (!found) return Response.json({ error: "Unknown finding" }, { status: 404 });
+    const { finding } = found;
 
     const customer = await getCustomer(customerId);
     if (customer.metadata.status !== "active") {
@@ -19,20 +21,24 @@ export async function POST(req: Request) {
       );
     }
 
-    const { ai, source, error } = await reviewFinding(av);
-    const policy = applyPolicy(av, ai);
-    const fp = fingerprint(av.ruleId, av.file, av.code);
+    const fp = fingerprint(finding.ruleId, finding.file, finding.code);
+    const review = await reviewFinding(finding, fp);
+    const policy = applyPolicy(finding, review);
 
     // Never bill the same finding twice
     const billed = readList(customer.metadata, "b");
     const firstSeen = billed.find((e) => e.startsWith(fp + ":"));
-    let billing: { billed: boolean; reason: string };
+    let billing: { billed: boolean; reason: string; firstSeenAs?: string };
 
     if (firstSeen) {
-      const originalAv = firstSeen.split(":")[1];
+      const original = firstSeen.split(":")[1];
       billing = {
         billed: false,
-        reason: `Not billed: same finding (fingerprint ${fp}) was already billed as ${originalAv}.`,
+        firstSeenAs: original,
+        reason:
+          original === finding.id
+            ? `Not billed: ${finding.id} was already billed once.`
+            : `Not billed: same finding (fingerprint ${fp}) was already billed as ${original}.`,
       };
     } else {
       await stripe().billing.meterEvents.create({
@@ -41,12 +47,23 @@ export async function POST(req: Request) {
         payload: { stripe_customer_id: customerId, value: "1" },
       });
       await stripe().customers.update(customerId, {
-        metadata: writeList("b", [...billed, `${fp}:${av.id}:${verdictCode(policy.final)}`]),
+        metadata: writeList("b", [...billed, `${fp}:${finding.id}:${verdictCode(policy.final)}`]),
       });
-      billing = { billed: true, reason: `Billed 1 AV review to meter '${METERS.avReviewed.event_name}'.` };
+      billing = { billed: true, reason: `Billed 1 finding review to meter '${METERS.avReviewed.event_name}'.` };
     }
 
-    return Response.json({ avId, fingerprint: fp, ai, policy, source, aiError: error, billing });
+    return Response.json({
+      findingId: finding.id,
+      fingerprint: fp,
+      ai: review.ai,
+      evidence: review.evidence,
+      injection: review.injection,
+      meta: review.meta,
+      policy,
+      source: review.source,
+      aiError: review.error,
+      billing,
+    });
   } catch (e) {
     return Response.json({ error: (e as Error).message }, { status: 500 });
   }
