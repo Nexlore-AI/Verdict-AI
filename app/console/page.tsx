@@ -201,6 +201,7 @@ export default function Console() {
       <header className="topbar">
         <div className="logo">Ver<span>dict</span></div>
         <span className="muted">AppSec console</span>
+        <span className="demo-pill">HACKATHON / SANDBOX</span>
         <div className="spacer" />
         {billing && <span className="muted small">{billing.customer.name} · {billing.customer.email}</span>}
         <StatusPill status={billing?.status} />
