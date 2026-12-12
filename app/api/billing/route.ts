@@ -51,6 +51,7 @@ export async function GET(req: NextRequest) {
             total: i.total,
             created: i.created,
             url: i.hosted_invoice_url,
+            lines: (i.lines?.data ?? []).map((l) => ({ description: l.description ?? "", amount: l.amount })),
           }));
 
     const item = sub?.items.data[0];

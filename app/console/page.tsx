@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { TICKETS, type AV, type AiVerdict, type FixCheck, type VerdictKind } from "@/lib/data";
 
 type Review = {
@@ -33,7 +33,7 @@ type Billing = {
   clock: { frozen_time: number; status: string } | null;
   upcoming: { total: number; lines: { description: string; amount: number; quantity: number | null }[] } | null;
   upcomingError: string | null;
-  invoices: { id: string; number: string | null; status: string | null; total: number; created: number; url: string | null | undefined }[];
+  invoices: { id: string; number: string | null; status: string | null; total: number; created: number; url: string | null | undefined; lines?: { description: string; amount: number }[] }[];
 };
 
 const empty: Saved = { reviews: {}, decisions: {}, fixes: {}, settlements: {}, resolved: {} };
@@ -324,11 +324,16 @@ export default function Console() {
             <strong>Invoices</strong>
             <table className="lines">
               <tbody>
-                {billing?.invoices.map((i) => (
-                  <tr key={i.id}>
-                    <td>{i.number || "Draft"} · {date(i.created)}<br /><StatusPill status={i.status || ""} invoice /></td>
-                    <td className="amt">{money(i.total)}<br />{i.url && <a href={i.url} target="_blank" rel="noreferrer" className="small">View</a>}</td>
-                  </tr>
+                {billing?.invoices.map((i, n) => (
+                  <Fragment key={i.id}>
+                    <tr>
+                      <td>{i.number || "Draft"} · {date(i.created)}<br /><StatusPill status={i.status || ""} invoice /></td>
+                      <td className="amt">{money(i.total)}<br />{i.url && <a href={i.url} target="_blank" rel="noreferrer" className="small">View</a>}</td>
+                    </tr>
+                    {n === 0 && (i.lines?.length ?? 0) > 1 && i.lines!.map((l, k) => (
+                      <tr key={k} className="inv-line"><td>{l.description}</td><td className="amt">{money(l.amount)}</td></tr>
+                    ))}
+                  </Fragment>
                 ))}
               </tbody>
             </table>
@@ -355,7 +360,65 @@ export default function Console() {
           )}
         </aside>
       </div>
+      <DemoGuide />
     </>
+  );
+}
+
+function DemoGuide() {
+  const [open, setOpen] = useState(false);
+
+  if (!open) {
+    return (
+      <button
+        className="demo-guide-launcher"
+        onClick={() => setOpen(true)}
+        aria-expanded={false}
+        aria-controls="demo-guide-panel"
+      >
+        Demo guide
+      </button>
+    );
+  }
+
+  return (
+    <aside className="demo-guide-panel" id="demo-guide-panel" aria-labelledby="demo-guide-title">
+      <div className="demo-guide-heading">
+        <div>
+          <div className="demo-guide-kicker">VERDICT WALKTHROUGH</div>
+          <h2 id="demo-guide-title">What to do and what to show</h2>
+        </div>
+        <button className="demo-guide-close" onClick={() => setOpen(false)} aria-label="Collapse demo guide" title="Collapse demo guide">
+          ×
+        </button>
+      </div>
+      <p className="demo-guide-intro">
+        Triage sample security findings with AI evidence, human decisions, and Stripe test billing.
+      </p>
+      <ol className="demo-guide-steps">
+        <li>
+          <strong>Choose a ticket</strong>
+          <p><b>Do:</b> Select a Jira ticket from the left. <b>Observe:</b> Sample AV IDs, scanner type, severity, code, and the developer&apos;s claim.</p>
+        </li>
+        <li>
+          <strong>Review the findings</strong>
+          <p><b>Do:</b> Click <b>Review all AV IDs with agent</b>, or review one finding. <b>Observe:</b> Recommendations, confidence, code evidence, remediation, and a draft ticket comment.</p>
+        </li>
+        <li>
+          <strong>Make the human decision</strong>
+          <p><b>Do:</b> Assess the recommendation and approve, classify, or dispute it. <b>Observe:</b> The decision is recorded; high and critical findings stay with a human.</p>
+        </li>
+        <li>
+          <strong>Verify a fix</strong>
+          <p><b>Do:</b> On an approved true positive, choose <b>Verify fix with agent</b>. <b>Observe:</b> The fix analysis, remaining risks, and resolution control.</p>
+        </li>
+        <li>
+          <strong>Show usage and invoices</strong>
+          <p><b>Do:</b> Point to the billing panel. Optionally click <b>Jump to month end</b> to advance the test clock. <b>Observe:</b> Usage, invoice, and webhook updates. This is sandbox-only.</p>
+        </li>
+      </ol>
+      <p className="demo-guide-note">These are synthetic demo tickets, not findings from a connected repository. No real payment is taken in Stripe Sandbox.</p>
+    </aside>
   );
 }
 
