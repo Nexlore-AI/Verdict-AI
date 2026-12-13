@@ -1,38 +1,44 @@
-// One source of truth for Verdict's price list. Used by /setup (Stripe catalog),
-// refunds (marginal tier price) and the UI (pricing table and calculator).
+// One source of truth for Verdict's price list. Used by the Stripe catalog, refunds and
+// the UI (pricing table, calculator and ROI sections).
 
-export const PLATFORM_CENTS = 9900;
-export const FIX_CENTS = 50;
+// Enterprise pricing, sized for large banks: a platform fee plus a flat price per finding
+// reviewed on the existing av_reviewed meter, and a small price per fix verified.
+export const PLATFORM_CENTS = 1_000_000; // $10,000 a month
+export const REVIEW_CENTS = 500; // $5 per finding reviewed
+export const FIX_CENTS = 50; // $0.50 per fix verified
 
-// Graduated tiers for each finding reviewed, per billing period.
-export const REVIEW_TIERS: { upTo: number | null; cents: number }[] = [
+// The earlier self-serve plan: $99 a month and graduated review tiers. Workspaces that
+// subscribed before the change keep those prices in Stripe, so their refunds use these.
+export const LEGACY_REVIEW_TIERS: { upTo: number | null; cents: number }[] = [
   { upTo: 1000, cents: 100 },
   { upTo: 5000, cents: 60 },
   { upTo: null, cents: 40 },
 ];
 
-/** Price in cents of the n-th finding reviewed in a period (n starts at 1). */
-export function marginalReviewCents(n: number): number {
-  for (const t of REVIEW_TIERS) if (t.upTo === null || n <= t.upTo) return t.cents;
-  return REVIEW_TIERS[REVIEW_TIERS.length - 1].cents;
+/** Price in cents of the n-th finding reviewed in a period on the legacy tiered price. */
+export function legacyMarginalReviewCents(n: number): number {
+  for (const t of LEGACY_REVIEW_TIERS) if (t.upTo === null || n <= t.upTo) return t.cents;
+  return LEGACY_REVIEW_TIERS[LEGACY_REVIEW_TIERS.length - 1].cents;
 }
 
-/** Total in cents for `count` findings reviewed in one period. */
 export function reviewTotalCents(count: number): number {
-  let total = 0;
-  let prev = 0;
-  for (const t of REVIEW_TIERS) {
-    const cap = t.upTo ?? Infinity;
-    const inTier = Math.max(0, Math.min(count, cap) - prev);
-    total += inTier * t.cents;
-    prev = cap;
-    if (count <= cap) break;
-  }
-  return total;
+  return count * REVIEW_CENTS;
 }
 
 export function monthlyTotalCents(findings: number, fixes: number): number {
   return PLATFORM_CENTS + reviewTotalCents(findings) + fixes * FIX_CENTS;
+}
+
+// Assumptions behind every time and dollar estimate (labelled wherever they are shown).
+export const MANUAL_MIN = 45; // AppSec minutes to triage one disputed finding by hand
+export const PREPARED_MIN = 5; // minutes to approve a case Verdict has prepared
+export const HOURLY_USD = 100; // loaded cost of an AppSec engineer hour
+export const HOURS_PER_ENGINEER_MONTH = 160;
+
+/** AppSec hours and dollars saved for a number of findings reviewed. */
+export function impact(findings: number) {
+  const hours = (findings * (MANUAL_MIN - PREPARED_MIN)) / 60;
+  return { hours, usd: hours * HOURLY_USD };
 }
 
 // Remediation SLA by severity, in days (a common enterprise baseline).

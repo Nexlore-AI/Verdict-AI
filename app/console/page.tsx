@@ -6,13 +6,11 @@ import { Icon, Logo, usd } from "@/components/ui";
 import { FindingCard, SourceBadge } from "@/components/console/FindingCard";
 import { BillingPanel } from "@/components/console/BillingPanel";
 import type { Billing, DecisionAction, Fix, LocalDecision, Review, Saved, Settlement, Status } from "@/components/console/types";
+import { HOURLY_USD, MANUAL_MIN, PREPARED_MIN, impact } from "@/lib/pricing";
 
 const STORE = "verdict:v2";
 const empty: Saved = { reviews: {}, decisions: {}, fixes: {}, settlements: {} };
 const ALL = TICKETS.flatMap((t) => t.findings);
-// Used only for the labelled estimate in the KPI strip.
-const MANUAL_MIN = 40;
-const PREPARED_MIN = 5;
 
 async function post<T>(url: string, body: unknown): Promise<T> {
   const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -201,7 +199,7 @@ export default function Console() {
     return {
       billed, rescans, approve, dispute, awaiting, openTp: openTp.length, nearest, injections,
       agreement: approve + dispute ? Math.round((approve / (approve + dispute)) * 100) : null,
-      savedHours: ((billed + rescans) * (MANUAL_MIN - PREPARED_MIN)) / 60,
+      saved: impact(billed + rescans),
     };
   }, [billing, saved, view]);
 
@@ -278,8 +276,8 @@ export default function Console() {
         </div>
         <div className="kpi">
           <span>Est. AppSec time saved</span>
-          <b>{kpi.savedHours.toFixed(1)}h</b>
-          <small>assumes {MANUAL_MIN} → {PREPARED_MIN} min per case</small>
+          <b>{kpi.saved.hours.toFixed(1)}h · {usd(Math.round(kpi.saved.usd * 100))}</b>
+          <small>assumes {MANUAL_MIN} → {PREPARED_MIN} min per case, ${HOURLY_USD}/h</small>
         </div>
         <div className="kpi kpi-accent">
           <span>This period (Stripe)</span>

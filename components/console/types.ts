@@ -57,7 +57,7 @@ export type Billing = {
   decisions: { findingId: string; action: DecisionAction; at: number }[];
   subscription: { status: string; current_period_start: number | null; current_period_end: number | null } | null;
   clock: { frozen_time: number; status: string } | null;
-  catalog: { platformPrice: string; avReviewPrice: string; fixVerifyPrice: string } | null;
+  catalog: { platformPrice: string; avReviewPrice: string; fixVerifyPrice: string; legacyAvReviewPrice?: string } | null;
   upcoming: {
     total: number;
     period_end: number | null;

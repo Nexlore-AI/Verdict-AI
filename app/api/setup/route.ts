@@ -1,6 +1,6 @@
 import type Stripe from "stripe";
-import { stripe, METERS, LOOKUP, SAAS_TAX_CODE } from "@/lib/stripe";
-import { PLATFORM_CENTS, REVIEW_TIERS, FIX_CENTS } from "@/lib/pricing";
+import { stripe, getCatalog, METERS, LOOKUP, SAAS_TAX_CODE } from "@/lib/stripe";
+import { PLATFORM_CENTS, REVIEW_CENTS, FIX_CENTS } from "@/lib/pricing";
 
 // One-time, idempotent setup of everything Verdict needs in Stripe.
 // Protected by SETUP_TOKEN so only the owner can run it.
@@ -56,8 +56,8 @@ export async function POST(req: Request) {
         lookup: LOOKUP.platform,
         product: "Verdict platform",
         description: "Workspace, scanner and Jira integrations, audit trail.",
-        price: { nickname: "Platform fee", currency: "usd", unit_amount: PLATFORM_CENTS, recurring: { interval: "month" } },
-        log: "platform fee $99/month",
+        price: { nickname: "Enterprise platform fee", currency: "usd", unit_amount: PLATFORM_CENTS, recurring: { interval: "month" } },
+        log: `enterprise platform fee $${(PLATFORM_CENTS / 100).toLocaleString("en-US")}/month`,
       },
       {
         lookup: LOOKUP.avReview,
@@ -68,12 +68,10 @@ export async function POST(req: Request) {
         price: {
           nickname: "Finding reviewed",
           currency: "usd",
-          billing_scheme: "tiered",
-          tiers_mode: "graduated",
-          tiers: REVIEW_TIERS.map((t) => ({ up_to: t.upTo ?? "inf", unit_amount: t.cents })),
+          unit_amount: REVIEW_CENTS,
           recurring: { interval: "month", usage_type: "metered", meter: meterIds[METERS.avReviewed.event_name] },
         },
-        log: `finding review, tiered ${REVIEW_TIERS.map((t) => `$${(t.cents / 100).toFixed(2)}`).join(" / ")}`,
+        log: `finding review $${(REVIEW_CENTS / 100).toFixed(2)} each`,
       },
       {
         lookup: LOOKUP.fixVerify,
@@ -88,6 +86,9 @@ export async function POST(req: Request) {
         log: "fix verification $0.50 each",
       },
     ];
+    // A workspace already on the earlier plan moves to the new prices on its existing
+    // products and meter (getCatalog does that), so no duplicate products are made.
+    await getCatalog().catch(() => null);
     const current = await s.prices.list({
       lookup_keys: items.map((i) => i.lookup),
       active: true,

@@ -1,5 +1,5 @@
 import { stripe, getCustomer, getCatalog, readList, writeList, activeSubscription, SAAS_TAX_CODE } from "./stripe";
-import { marginalReviewCents, REVIEW_TIERS } from "./pricing";
+import { REVIEW_CENTS, legacyMarginalReviewCents } from "./pricing";
 
 export type Settlement = {
   fingerprint: string;
@@ -12,28 +12,32 @@ export type Settlement = {
 
 const usd = (c: number) => `$${(c / 100).toFixed(2)}`;
 
-// What one review costs this customer right now: the graduated tier their usage
-// this period has reached ($1.00, then $0.60 after 1,000, then $0.40 after 5,000).
-// Read from Stripe's own invoice preview, so the refund matches what was charged.
+// What one review costs this customer right now, read from Stripe's own invoice preview so
+// a refund matches what was charged: $5 flat on enterprise pricing, or the graduated tier a
+// workspace on the earlier plan has reached ($1.00, $0.60 after 1,000, $0.40 after 5,000).
 export async function currentReviewRate(customerId: string, subscriptionId?: string) {
   try {
-    const { avReviewPrice } = await getCatalog();
+    const { avReviewPrice, legacyAvReviewPrice } = await getCatalog();
     const preview = await stripe().invoices.createPreview({ customer: customerId, subscription: subscriptionId });
     let count = 0;
+    let legacy = 0;
     for (const line of preview.lines.data) {
       const p = line.pricing?.price_details?.price;
-      if ((typeof p === "string" ? p : p?.id) === avReviewPrice) count += line.quantity ?? 0;
+      const id = typeof p === "string" ? p : p?.id;
+      if (id === avReviewPrice) count += line.quantity ?? 0;
+      else if (legacyAvReviewPrice && id === legacyAvReviewPrice) legacy += line.quantity ?? 0;
     }
-    return { cents: marginalReviewCents(Math.max(count, 1)), count };
+    if (legacy > 0 && count === 0) return { cents: legacyMarginalReviewCents(legacy), count: legacy };
+    return { cents: REVIEW_CENTS, count };
   } catch {
-    return { cents: REVIEW_TIERS[0].cents, count: 0 };
+    return { cents: REVIEW_CENTS, count: 0 };
   }
 }
 
 // Refunded entries are "fingerprint.cents", so a reversal bills back exactly what was refunded.
 const refundedCents = (entries: string[], fp: string) => {
   const e = entries.find((x) => x.split(".")[0] === fp);
-  return e ? Number(e.split(".")[1]) || REVIEW_TIERS[0].cents : null;
+  return e ? Number(e.split(".")[1]) || REVIEW_CENTS : null;
 };
 
 // Settles a dispute. Refunds and reversals are invoice items on the customer's

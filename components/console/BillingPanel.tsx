@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useState } from "react";
-import { REVIEW_TIERS } from "@/lib/pricing";
+import { REVIEW_CENTS, FIX_CENTS, HOURLY_USD, MANUAL_MIN, PREPARED_MIN, impact } from "@/lib/pricing";
 import { Icon, usd } from "@/components/ui";
 import type { Billing } from "./types";
 
@@ -30,19 +30,22 @@ export function BillingPanel({
 }) {
   const [openInv, setOpenInv] = useState<string | null>(null);
   const lines = billing?.upcoming?.lines ?? [];
-  const qty = (price?: string) =>
-    lines.filter((l) => price && l.price === price).reduce((n, l) => n + (l.quantity ?? 0), 0);
-  const reviews = qty(billing?.catalog?.avReviewPrice);
+  const qty = (...prices: (string | undefined)[]) =>
+    lines.filter((l) => l.price && prices.includes(l.price)).reduce((n, l) => n + (l.quantity ?? 0), 0);
+  const reviews = qty(billing?.catalog?.avReviewPrice, billing?.catalog?.legacyAvReviewPrice);
   const fixes = qty(billing?.catalog?.fixVerifyPrice);
   // Meter events reach the invoice after Stripe aggregates them (usually under a minute).
   // Anything recorded but not yet on an invoice or the preview is shown as syncing.
-  const invoiced = (price?: string) =>
+  const invoiced = (...prices: (string | undefined)[]) =>
     (billing?.invoices ?? []).flatMap((i) => i.lines ?? [])
-      .filter((l) => price && l.price === price)
+      .filter((l) => l.price && prices.includes(l.price))
       .reduce((n, l) => n + (l.quantity ?? 0), 0);
-  const pendingReviews = Math.max(0, (billing?.reviewed.length ?? 0) - reviews - invoiced(billing?.catalog?.avReviewPrice));
+  const pendingReviews = Math.max(0, (billing?.reviewed.length ?? 0) - reviews
+    - invoiced(billing?.catalog?.avReviewPrice, billing?.catalog?.legacyAvReviewPrice));
   const pendingFixes = Math.max(0, (billing?.fixesVerified.length ?? 0) - fixes - invoiced(billing?.catalog?.fixVerifyPrice));
-  const tierCap = REVIEW_TIERS[0].upTo ?? 1000;
+  // The agent's impact in dollars, on the labelled assumptions in lib/pricing.
+  const reviewedAll = billing?.reviewed.length ?? 0;
+  const saved = impact(reviewedAll);
   const advancing = billing?.clock?.status === "advancing";
 
   return (
@@ -63,18 +66,20 @@ export function BillingPanel({
               </span>
             )}
           </div>
-          <div className="usage-rate">{usd(REVIEW_TIERS[0].cents)} each<small>tier 1 of 3</small></div>
+          <div className="usage-rate">{usd(REVIEW_CENTS)} each<small>enterprise rate</small></div>
         </div>
-        <div className="tierbar" title={`Tier 1 covers the first ${tierCap.toLocaleString()} findings each month`}>
-          <i style={{ width: `${Math.max(1.5, Math.min(100, (reviews / tierCap) * 100))}%` }} />
+        <div className="impact-box" title={`Assumes ${MANUAL_MIN} min of manual triage vs ${PREPARED_MIN} min to approve a prepared case, at $${HOURLY_USD} an hour`}>
+          <div><span>AppSec time saved</span><b>{saved.hours.toFixed(1)} h</b></div>
+          <div><span>Worth</span><b>{usd(Math.round(saved.usd * 100))}</b></div>
+          <div><span>Billed for reviews</span><b>{usd(reviewedAll * REVIEW_CENTS)}</b></div>
+          <small>Estimate: {MANUAL_MIN} → {PREPARED_MIN} min per finding at ${HOURLY_USD}/h (assumptions)</small>
         </div>
-        <div className="tier-scale"><span>0</span><span>{tierCap.toLocaleString()} → {usd(REVIEW_TIERS[1].cents)}</span></div>
         <div className="usage-row compact">
           <div>
             <span className="usage-label">Fixes verified</span><b className="usage-num sm">{fixes}</b>
             {pendingFixes > 0 && <span className="syncing"><i /> +{pendingFixes} syncing</span>}
           </div>
-          <div className="usage-rate">$0.50 each</div>
+          <div className="usage-rate">{usd(FIX_CENTS)} each</div>
         </div>
       </div>
 

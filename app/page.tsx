@@ -1,5 +1,45 @@
 import { Icon, Logo } from "@/components/ui";
 import { PricingCalculator, SignupForm } from "@/components/landing";
+import {
+  FIX_CENTS, HOURLY_USD, HOURS_PER_ENGINEER_MONTH, MANUAL_MIN, PLATFORM_CENTS, PREPARED_MIN, REVIEW_CENTS,
+} from "@/lib/pricing";
+
+// ---- ROI for one large bank. Every input is an assumption and is labelled on the page.
+const ROI = (() => {
+  const apps = 500;
+  const releases = 2; // per app per month
+  const disputed = 10; // disputed findings per release
+  const findings = apps * releases * disputed;
+  const manualH = (findings * MANUAL_MIN) / 60;
+  const verdictH = (findings * PREPARED_MIN) / 60;
+  const manualUsd = manualH * HOURLY_USD;
+  const verdictUsd = verdictH * HOURLY_USD;
+  const savedYear = (manualUsd - verdictUsd) * 12;
+  const costMonth = PLATFORM_CENTS / 100 + (findings * REVIEW_CENTS) / 100; // fix verification not included
+  const costYear = costMonth * 12;
+  return {
+    apps, releases, disputed, findings, manualH, verdictH, manualUsd, verdictUsd, savedYear, costMonth, costYear,
+    manualEng: Math.round(manualH / HOURS_PER_ENGINEER_MONTH),
+    verdictEng: Math.round(verdictH / HOURS_PER_ENGINEER_MONTH),
+    netReturn: (savedYear - costYear) / costYear,
+  };
+})();
+
+// ---- What Stripe earns from one bank's invoices, at Stripe's standard US list prices.
+const STRIPE_FEES = (() => {
+  const invoice = ROI.costMonth; // billed monthly
+  const billing = invoice * 0.007; // Stripe Billing, 0.7% of billing volume
+  const ach = Math.min(invoice * 0.008, 5); // ACH Direct Debit, 0.8% capped at $5
+  const card = invoice * 0.029 + 0.3; // cards, 2.9% + $0.30
+  const achYear = (billing + ach) * 12;
+  const cardYear = (billing + card) * 12;
+  return { invoice, billing, ach, card, achYear, cardYear };
+})();
+
+const n0 = (n: number) => Math.round(n).toLocaleString("en-US");
+const d0 = (n: number) => `$${n0(n)}`;
+const short = (n: number) =>
+  n >= 999_500 ? `$${(n / 1_000_000).toFixed(n >= 9_950_000 ? 0 : 1)}M` : n >= 1000 ? `$${Math.round(n / 1000)}k` : d0(n);
 
 const HERO_CODE: { n: number; t: string; hit?: boolean }[] = [
   { n: 3, t: "async function listPayments(merchantId, sortBy = 'created_at') {" },
@@ -64,7 +104,7 @@ const DEMO_VIDEO_ID = "WuZ1Fd0g-Uc";
 const STRIPE = [
   { name: "Checkout", what: "Subscription sign-up with a saved card" },
   { name: "Billing Meters", what: "av_reviewed and fix_verified usage, deduplicated by identifier" },
-  { name: "Graduated tiers", what: "$1.00, $0.60 and $0.40 per finding as volume grows" },
+  { name: "Metered price", what: "$5 per finding reviewed, read from the av_reviewed meter" },
   { name: "Invoice preview", what: "The live upcoming invoice inside the console" },
   { name: "Invoice items", what: "Refunds and reversals as visible invoice lines" },
   { name: "Test clocks", what: "Jump to month end: Stripe invoices and charges" },
@@ -83,6 +123,7 @@ export default function Landing() {
             <a href="#guardrails">Guardrails</a>
             <a href="#enterprise">Enterprise</a>
             <a href="#pricing">Pricing</a>
+            <a href="#roi">ROI</a>
           </nav>
           <div className="site-nav-cta">
             <a className="nav-link-plain" href="/console">Console</a>
@@ -149,7 +190,7 @@ export default function Landing() {
                   <li><Icon.Check size={14} /><span>merchantId is passed as a bound parameter</span><code>L11 · quote verified</code></li>
                 </ul>
                 <div className="shot-foot">
-                  <span className="meter-chip"><Icon.Receipt size={13} /> Billed $1.00 · meter av_reviewed</span>
+                  <span className="meter-chip"><Icon.Receipt size={13} /> Billed $5.00 · meter av_reviewed</span>
                   <span className="shot-btns"><i>Approve</i><i>Dispute</i></span>
                 </div>
               </div>
@@ -241,7 +282,7 @@ export default function Landing() {
               <span className="step-n">03</span>
               <h3>Verdict prepares the case</h3>
               <p>The agent reads the code, quotes the lines that settle the claim, runs four policy checks and drafts the ticket comment.</p>
-              <span className="step-tag">$1.00 per finding · tiered</span>
+              <span className="step-tag">$5 per finding reviewed</span>
             </li>
             <li>
               <span className="step-n">04</span>
@@ -340,7 +381,7 @@ export default function Landing() {
             <article className="trust">
               <span className="trust-icon"><Icon.Undo size={20} /></span>
               <h3>Refunded when proved wrong</h3>
-              <p>If the outcome shows the agent was wrong, that review is refunded at your current tier rate as a negative line on the next invoice.</p>
+              <p>If the outcome shows the agent was wrong, that review is refunded at the rate it was billed, as a negative line on the next invoice.</p>
             </article>
             <article className="trust">
               <span className="trust-icon"><Icon.Eye size={20} /></span>
@@ -366,11 +407,97 @@ export default function Landing() {
       <section className="section" id="pricing">
         <div className="wrap">
           <div className="section-head">
-            <span className="eyebrow">Pricing</span>
-            <h2>$99 a month, then pay for the work done</h2>
-            <p>Each finding reviewed costs $1.00 for the first 1,000 each month, $0.60 up to 5,000 and $0.40 after that. Each fix verified is $0.50.</p>
+            <span className="eyebrow">Enterprise pricing for banks</span>
+            <h2>$10,000 a month, plus $5 per finding reviewed</h2>
+            <p>
+              The platform fee covers the workspace, scanner and ticket integrations and the audit trail. Each finding
+              the agent reviews is {d0(REVIEW_CENTS / 100)} on a Stripe usage meter: billed once however often it is
+              re-scanned, and refunded if the outcome proves the agent wrong. Each fix verified is ${(FIX_CENTS / 100).toFixed(2)}.
+            </p>
           </div>
           <PricingCalculator />
+        </div>
+      </section>
+
+      <section className="section dark" id="roi">
+        <div className="wrap">
+          <div className="section-head">
+            <span className="eyebrow">The agent&apos;s impact in dollars</span>
+            <h2>A {n0(ROI.apps)}-app bank saves about {short(ROI.savedYear)} a year</h2>
+            <p>An illustrative model, not customer data. Every input below is an assumption; the calculator above lets you try other volumes.</p>
+          </div>
+          <div className="roi-grid">
+            <div className="roi-assume">
+              <h3>Assumptions</h3>
+              <ul>
+                <li><span>Applications</span><b>{n0(ROI.apps)}</b></li>
+                <li><span>Releases per app per month</span><b>{ROI.releases}</b></li>
+                <li><span>Disputed findings per release</span><b>{ROI.disputed}</b></li>
+                <li className="roi-sum"><span>Disputed findings per month</span><b>{n0(ROI.findings)}</b></li>
+                <li><span>AppSec time per finding, by hand</span><b>{MANUAL_MIN} min</b></li>
+                <li><span>AppSec time per finding, with Verdict</span><b>{PREPARED_MIN} min</b></li>
+                <li><span>Loaded cost of an AppSec hour</span><b>${HOURLY_USD}</b></li>
+                <li><span>Working hours per engineer per month</span><b>{HOURS_PER_ENGINEER_MONTH}</b></li>
+              </ul>
+              <small>All values are assumptions for illustration.</small>
+            </div>
+            <div className="roi-compare">
+              <table>
+                <thead><tr><th>Per month</th><th>By hand</th><th>With Verdict</th></tr></thead>
+                <tbody>
+                  <tr><td>AppSec hours</td><td>{n0(ROI.manualH)}</td><td>{n0(ROI.verdictH)}</td></tr>
+                  <tr><td>AppSec engineers</td><td>~{ROI.manualEng}</td><td>~{ROI.verdictEng}</td></tr>
+                  <tr><td>Triage cost</td><td>{short(ROI.manualUsd)}</td><td>{short(ROI.verdictUsd)}</td></tr>
+                </tbody>
+              </table>
+              <div className="roi-band">
+                <div><span>Saved a year</span><b>{short(ROI.savedYear)}</b></div>
+                <div><span>Verdict a year</span><b>{short(ROI.costYear)}</b><small>{d0(PLATFORM_CENTS / 100)} × 12 + {n0(ROI.findings)} × {d0(REVIEW_CENTS / 100)} × 12</small></div>
+                <div className="roi-x"><span>Net return</span><b>~{Math.round(ROI.netReturn)}×</b><small>(saved − cost) ÷ cost</small></div>
+              </div>
+              <p className="roi-note">Verdict cost counts the platform fee and findings reviewed; fix verification (${(FIX_CENTS / 100).toFixed(2)} each) is extra.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="section tint" id="stripe-revenue">
+        <div className="wrap">
+          <div className="section-head">
+            <span className="eyebrow">Why Stripe wins too</span>
+            <h2>Each bank is about {short(ROI.costYear)} a year of billing volume on Stripe</h2>
+            <p>
+              Invoiced monthly at about {d0(STRIPE_FEES.invoice)}, at Stripe&apos;s standard US list prices. ACH suits
+              invoices this size; cards are shown for comparison.
+            </p>
+          </div>
+          <div className="rev-grid">
+            <div className="rev-card">
+              <span className="rev-label">Paid by ACH Direct Debit</span>
+              <b>{d0(STRIPE_FEES.achYear)}<small> / bank / year</small></b>
+              <p>Billing 0.7% ({d0(STRIPE_FEES.billing)}) + ACH 0.8% capped at $5 ({d0(STRIPE_FEES.ach)}) per monthly invoice</p>
+            </div>
+            <div className="rev-card">
+              <span className="rev-label">Paid by card</span>
+              <b>{d0(STRIPE_FEES.cardYear)}<small> / bank / year</small></b>
+              <p>Billing 0.7% ({d0(STRIPE_FEES.billing)}) + card 2.9% + $0.30 ({d0(STRIPE_FEES.card)}) per monthly invoice</p>
+            </div>
+            <div className="rev-card rev-scale">
+              <span className="rev-label">Stripe revenue a year</span>
+              <table>
+                <tbody>
+                  <tr><td>1 bank</td><td>{d0(STRIPE_FEES.achYear)} – {d0(STRIPE_FEES.cardYear)}</td></tr>
+                  <tr><td>10 banks</td><td>{short(STRIPE_FEES.achYear * 10)} – {short(STRIPE_FEES.cardYear * 10)}</td></tr>
+                  <tr><td>50 banks</td><td>{short(STRIPE_FEES.achYear * 50)} – {short(STRIPE_FEES.cardYear * 50)}</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <p className="rev-note">
+            Assumptions: Stripe Billing at 0.7% of billing volume; ACH Direct Debit at 0.8% capped at $5; cards at 2.9% +
+            $0.30 (US list prices, before volume discounts). Merchant-of-record and tax fees are not included. This demo takes
+            test cards only.
+          </p>
         </div>
       </section>
 

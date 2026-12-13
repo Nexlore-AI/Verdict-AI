@@ -1,69 +1,57 @@
 "use client";
 
 import { useState } from "react";
-import { FIX_CENTS, PLATFORM_CENTS, REVIEW_TIERS, reviewTotalCents } from "@/lib/pricing";
+import { FIX_CENTS, HOURLY_USD, MANUAL_MIN, PLATFORM_CENTS, PREPARED_MIN, REVIEW_CENTS, impact, reviewTotalCents } from "@/lib/pricing";
 import { Icon, usd } from "./ui";
 
 const fmt = (n: number) => n.toLocaleString("en-US");
+const usd0 = (cents: number) => `$${fmt(Math.round(cents / 100))}`;
 
-// Illustrative team sizes for the calculator (not customer data).
+// Illustrative bank sizes for the calculator (assumptions, not customer data): two releases
+// per app per month with about ten disputed findings each, so 20 findings per app a month.
 const PRESETS = [
-  { label: "Scale-up", findings: 400, fixes: 80 },
-  { label: "Mid-size", findings: 1500, fixes: 300 },
-  { label: "Enterprise", findings: 8000, fixes: 1200 },
+  { label: "100 apps", findings: 2000, fixes: 300 },
+  { label: "250 apps", findings: 5000, fixes: 750 },
+  { label: "500 apps", findings: 10000, fixes: 1500 },
 ];
-// Same assumption the console states: about 40 minutes of manual triage per disputed
-// finding, about 5 to approve a prepared case.
-const MANUAL_MIN = 40;
-const PREPARED_MIN = 5;
 
 export function PricingCalculator() {
-  const [findings, setFindings] = useState(1500);
-  const [fixes, setFixes] = useState(300);
-  const hours = Math.round((findings * (MANUAL_MIN - PREPARED_MIN)) / 60);
-
-  // Split the findings across the graduated tiers, as Stripe will.
-  let prev = 0;
-  const tiers = REVIEW_TIERS.map((t) => {
-    const cap = t.upTo ?? Infinity;
-    const qty = Math.max(0, Math.min(findings, cap) - prev);
-    const from = prev + 1;
-    prev = cap;
-    return { ...t, qty, from };
-  }).filter((t) => t.qty > 0);
+  const [findings, setFindings] = useState(10000);
+  const [fixes, setFixes] = useState(1500);
+  const saved = impact(findings);
   const reviews = reviewTotalCents(findings);
   const total = PLATFORM_CENTS + reviews + fixes * FIX_CENTS;
-  const effective = findings ? (reviews / findings) : 0;
+  const multiple = total ? (saved.usd * 100) / total : 0;
 
   return (
     <div className="calc">
       <div className="calc-inputs">
-        <div className="calc-presets" role="group" aria-label="Example team sizes">
+        <div className="calc-presets" role="group" aria-label="Example bank sizes">
           {PRESETS.map((p) => (
             <button key={p.label} type="button"
               className={`calc-preset ${findings === p.findings && fixes === p.fixes ? "on" : ""}`}
               onClick={() => { setFindings(p.findings); setFixes(p.fixes); }}>
-              {p.label}<small>{fmt(p.findings)} / mo</small>
+              {p.label}<small>{fmt(p.findings)} findings / mo</small>
             </button>
           ))}
         </div>
         <label className="calc-field">
           <span className="calc-label">Findings reviewed per month <b>{fmt(findings)}</b></span>
-          <input type="range" min={0} max={10000} step={50} value={findings}
+          <input type="range" min={0} max={20000} step={250} value={findings}
             onChange={(e) => setFindings(Number(e.target.value))} aria-label="Findings reviewed per month" />
-          <span className="calc-scale"><span>0</span><span>1,000</span><span>5,000</span><span>10,000</span></span>
+          <span className="calc-scale"><span>0</span><span>5,000</span><span>10,000</span><span>20,000</span></span>
         </label>
         <label className="calc-field">
           <span className="calc-label">Fixes verified per month <b>{fmt(fixes)}</b></span>
-          <input type="range" min={0} max={2000} step={25} value={fixes}
+          <input type="range" min={0} max={4000} step={50} value={fixes}
             onChange={(e) => setFixes(Number(e.target.value))} aria-label="Fixes verified per month" />
-          <span className="calc-scale"><span>0</span><span>1,000</span><span>2,000</span></span>
+          <span className="calc-scale"><span>0</span><span>2,000</span><span>4,000</span></span>
         </label>
         <div className="calc-saved">
-          <span className="calc-saved-num">{fmt(hours)} h</span>
+          <span className="calc-saved-num">{usd0(saved.usd * 100)}</span>
           <span>
-            AppSec time freed each month
-            <small>Assumes about {MANUAL_MIN} min to triage a disputed finding by hand and {PREPARED_MIN} min to approve a prepared case.</small>
+            AppSec time saved each month ({fmt(Math.round(saved.hours))} h)
+            <small>Assumptions: {MANUAL_MIN} min to triage a disputed finding by hand, {PREPARED_MIN} min to approve a prepared case, ${HOURLY_USD} an hour.</small>
           </span>
         </div>
         <p className="calc-note">
@@ -74,18 +62,13 @@ export function PricingCalculator() {
       <div className="calc-invoice" aria-live="polite">
         <div className="calc-invoice-head">
           <span>Estimated monthly invoice</span>
-          <span className="calc-badge">Graduated pricing</span>
+          <span className="calc-badge">Enterprise</span>
         </div>
-        <div className="calc-line"><span>Platform</span><span>{usd(PLATFORM_CENTS)}</span></div>
-        {tiers.map((t) => (
-          <div className="calc-line" key={t.cents}>
-            <span>
-              Findings {fmt(t.from)}–{t.upTo ? fmt(Math.min(t.upTo, findings)) : fmt(findings)}
-              <em>{fmt(t.qty)} × {usd(t.cents)}</em>
-            </span>
-            <span>{usd(t.qty * t.cents)}</span>
-          </div>
-        ))}
+        <div className="calc-line"><span>Enterprise platform</span><span>{usd(PLATFORM_CENTS)}</span></div>
+        <div className="calc-line">
+          <span>Findings reviewed<em>{fmt(findings)} × {usd(REVIEW_CENTS)}</em></span>
+          <span>{usd(reviews)}</span>
+        </div>
         {fixes > 0 && (
           <div className="calc-line">
             <span>Fixes verified<em>{fmt(fixes)} × {usd(FIX_CENTS)}</em></span>
@@ -94,7 +77,9 @@ export function PricingCalculator() {
         )}
         <div className="calc-total"><span>Total</span><span>{usd(total)}</span></div>
         <div className="calc-effective">
-          {findings > 0 ? <>Effective {usd(Math.round(effective))} per finding reviewed</> : <>Move the slider to estimate</>}
+          {findings > 0
+            ? <>AppSec time saved is worth about {multiple.toFixed(1)}× the invoice</>
+            : <>Move the slider to estimate</>}
         </div>
       </div>
     </div>
