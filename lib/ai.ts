@@ -157,13 +157,12 @@ function lineRange(spec: string): [number, number] | null {
 
 export function checkEvidence(code: string, ev: Evidence): CheckedEvidence {
   const lines = code.split("\n");
-  const parts = stripGutter(ev.quote || "")
+  const raw = stripGutter(ev.quote || "")
     .split(/\.\.\.|…/)
-    .map(squash)
-    .filter((p) => p.length >= 4);
-  if (!parts.length) return { ...ev, verified: false, note: "No code was quoted for this point." };
+    .filter((r) => squash(r).length >= 4);
+  if (!raw.length) return { ...ev, verified: false, note: "No code was quoted for this point." };
 
-  const where = parts.map((p) => {
+  const find = (p: string) => {
     const hits: number[] = [];
     // A quote can span lines, so search windows of up to 4 joined lines.
     for (let i = 0; i < lines.length; i++) {
@@ -177,6 +176,22 @@ export function checkEvidence(code: string, ev: Evidence): CheckedEvidence {
       }
     }
     return hits;
+  };
+  const where = raw.map((r) => {
+    const whole = find(squash(r));
+    if (whole.length) return whole;
+    // Models sometimes join non-adjacent lines (say 1 and 4-6) into one quote without "...".
+    // Accept that only if every quoted line is in the file, in the same order.
+    const pieces = r.split("\n").map(squash).filter((p) => p.length >= 4);
+    if (pieces.length < 2) return [];
+    const each = pieces.map(find);
+    let last = 0;
+    for (const h of each) {
+      const n = h.find((x) => x > last);
+      if (n === undefined) return [];
+      last = n;
+    }
+    return each[0];
   });
   if (where.some((h) => h.length === 0)) {
     return { ...ev, verified: false, note: "The quoted code does not appear in the file. Treated as unsupported." };

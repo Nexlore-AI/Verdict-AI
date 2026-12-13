@@ -36,6 +36,7 @@ enterprise flow, **P2** = needed before real customers.
 | A6 | Only the snippet is analysed: no cross-file data flow, framework config or call-graph reachability | Some verdicts need more context than the snippet has | P2 | Documented |
 | A7 | The demo uses Gemini's free tier, whose terms allow Google to use the inputs | Never acceptable for real customer code | P2 | Documented. Production needs a paid zero-retention plan or a self-hosted model |
 | A8 | The AI is called again every time a finding is re-reviewed, even when it isn't billed | Wasted cost and quota on a public demo | P1 | **Fixed** for the demo: an in-memory cache keyed on fingerprint, prompt version and input. It lives per server instance, so a cold serverless instance calls the AI again |
+| A9 | The quote checker rejected a correct quote when the model joined non-adjacent lines (say 1 and 4-6) without "..." | A correct false positive was sent to a human, found while recording the demo | P1 | **Fixed**: such a quote passes only if every quoted line is in the file, in the same order. Made-up, mixed-in or reordered lines are still rejected |
 
 ### Billing and Stripe
 
