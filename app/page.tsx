@@ -58,6 +58,9 @@ const PLATFORMS = [
   { name: "Wiz", calls: "Issue", id: "UUID", sub: "+ CVE ID", demo: false },
 ];
 
+// Public YouTube upload of the narrated demo (NexloreAI-Academy channel).
+const DEMO_VIDEO_ID = "WuZ1Fd0g-Uc";
+
 const STRIPE = [
   { name: "Checkout", what: "Subscription sign-up with a saved card" },
   { name: "Billing Meters", what: "av_reviewed and fix_verified usage, deduplicated by identifier" },
@@ -75,6 +78,7 @@ export default function Landing() {
         <div className="wrap site-nav-inner">
           <a href="/" aria-label="Verdict home"><Logo dark /></a>
           <nav aria-label="Main navigation">
+            <a href="#demo">Demo</a>
             <a href="#how">How it works</a>
             <a href="#guardrails">Guardrails</a>
             <a href="#enterprise">Enterprise</a>
@@ -103,7 +107,7 @@ export default function Landing() {
             </p>
             <div className="hero-actions">
               <a className="btn primary lg" href="#start">Start a sandbox workspace <Icon.Arrow size={16} /></a>
-              <a className="btn ghost-light lg" href="#how">See how it works</a>
+              <a className="btn ghost-light lg" href="#demo"><Icon.Play size={14} /> Watch the demo</a>
             </div>
             <ul className="hero-points">
               <li><Icon.Check size={15} /> Agent recommends, AppSec decides</li>
@@ -177,6 +181,35 @@ export default function Landing() {
             <span>Semgrep</span><span>Black Duck</span><span>GitGuardian</span><span>Stripe Billing</span>
           </div>
           <p className="fine">Demo records are synthetic and modelled on these tools. No live connectors yet.</p>
+        </div>
+      </section>
+
+      <section className="section demo" id="demo">
+        <div className="wrap">
+          <div className="section-head center">
+            <span className="eyebrow">Watch the demo</span>
+            <h2>A release, reviewed and billed in under three minutes</h2>
+            <p>
+              Gemini reviews five disputed findings with quoted evidence, AppSec decides, and Stripe meters, refunds
+              and invoices the month, all in the Stripe sandbox with synthetic findings.
+            </p>
+          </div>
+          <div className="video-frame">
+            <iframe
+              src={`https://www.youtube-nocookie.com/embed/${DEMO_VIDEO_ID}?rel=0&modestbranding=1`}
+              title="Verdict demo: AI triage for disputed security findings, billed with Stripe"
+              loading="lazy"
+              allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+              referrerPolicy="strict-origin-when-cross-origin"
+              allowFullScreen
+            />
+          </div>
+          <p className="video-note">
+            <a href={`https://www.youtube.com/watch?v=${DEMO_VIDEO_ID}`} target="_blank" rel="noopener noreferrer">
+              Watch on YouTube <Icon.Arrow size={13} />
+            </a>
+            <span>2:34 · Stripe test mode · synthetic findings</span>
+          </p>
         </div>
       </section>
 
