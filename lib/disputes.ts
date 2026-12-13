@@ -1,4 +1,4 @@
-import { stripe, getCustomer, getCatalog, readList, writeList, activeSubscription } from "./stripe";
+import { stripe, getCustomer, getCatalog, readList, writeList, activeSubscription, SAAS_TAX_CODE } from "./stripe";
 import { marginalReviewCents, REVIEW_TIERS } from "./pricing";
 
 export type Settlement = {
@@ -65,6 +65,7 @@ export async function settleDispute(
       customer: customerId,
       subscription: sub?.id,
       currency: "usd",
+      tax_code: SAAS_TAX_CODE,
       amount: -cents,
       description: `Refund ${findingId}: outcome proved the agent's verdict wrong (${usd(cents)} tier rate)`,
       metadata: { fingerprint: fp, finding_id: findingId, kind: "refund", usage_this_period: String(rate.count) },
@@ -77,6 +78,7 @@ export async function settleDispute(
       customer: customerId,
       subscription: sub?.id,
       currency: "usd",
+      tax_code: SAAS_TAX_CODE,
       amount: cents,
       description: `Refund reversed ${findingId}: outcome showed the agent was right`,
       metadata: { fingerprint: fp, finding_id: findingId, kind: "refund_reversal" },

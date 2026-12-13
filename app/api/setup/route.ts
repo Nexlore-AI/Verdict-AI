@@ -1,11 +1,10 @@
 import type Stripe from "stripe";
-import { stripe, METERS, LOOKUP } from "@/lib/stripe";
+import { stripe, METERS, LOOKUP, SAAS_TAX_CODE } from "@/lib/stripe";
 import { PLATFORM_CENTS, REVIEW_TIERS, FIX_CENTS } from "@/lib/pricing";
 
 // One-time, idempotent setup of everything Verdict needs in Stripe.
 // Protected by SETUP_TOKEN so only the owner can run it.
 // Software as a service (SaaS), business use.
-const SAAS_TAX_CODE = "txcd_10103001";
 
 export async function POST(req: Request) {
   const { token, webhookUrl } = await req.json().catch(() => ({}));

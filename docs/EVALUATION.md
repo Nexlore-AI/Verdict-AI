@@ -50,6 +50,7 @@ enterprise flow, **P2** = needed before real customers.
 | S6 | Metadata on the Stripe customer is the database (about 180 findings per list) | Fine for a demo, not for a real tenant | P2 | Documented. Needs Postgres or another durable store |
 | S7 | Two simultaneous reviews can overwrite each other's billed-list entry | The meter is still deduped by Stripe's event identifier, but the record can be lost | P2 | Documented |
 | S8 | Needs-a-human verdicts are billed | Defensible (the agent prepared the case), but customers will ask | P2 | Documented; the pricing copy now says so |
+| S9 | Refunds failed on the live site with Stripe's "eligible product tax code" error. Subscriptions created by Checkout in this sandbox run on Managed Payments (Stripe as merchant of record), which rejects invoice items without a tax code. API-created test subscriptions don't, so local tests passed | No refund could be issued for real sign-ups | P0 | **Fixed**: refund and refund-reversal invoice items carry the same SaaS tax code as the products. Tested against a live Checkout subscription and an API one |
 
 ### Enterprise workflow
 

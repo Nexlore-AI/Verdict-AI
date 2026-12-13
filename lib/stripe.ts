@@ -45,6 +45,11 @@ export type Catalog = {
 
 let _catalog: Catalog | null = null;
 
+// "Software as a service, business use". Every product carries it, and every invoice item
+// needs it too: subscriptions made by Checkout here run on Managed Payments (Stripe as
+// merchant of record), which rejects invoice items without an eligible tax code or product.
+export const SAAS_TAX_CODE = "txcd_10103001";
+
 export async function getCatalog(): Promise<Catalog> {
   if (_catalog) return _catalog;
   const prices = await stripe().prices.list({
