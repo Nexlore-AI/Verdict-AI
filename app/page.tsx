@@ -1,5 +1,6 @@
 import { Icon, Logo } from "@/components/ui";
 import { PricingCalculator, SignupForm } from "@/components/landing";
+import { AuthButtons } from "@/components/auth";
 import {
   FIX_CENTS, HOURLY_USD, HOURS_PER_ENGINEER_MONTH, MANUAL_MIN, PLATFORM_CENTS, PREPARED_MIN, REVIEW_CENTS,
 } from "@/lib/pricing";
@@ -127,6 +128,7 @@ export default function Landing() {
           </nav>
           <div className="site-nav-cta">
             <a className="nav-link-plain" href="/console">Console</a>
+            <AuthButtons />
             <a className="btn light sm" href="#start">Open sandbox <Icon.Arrow size={14} /></a>
           </div>
         </div>

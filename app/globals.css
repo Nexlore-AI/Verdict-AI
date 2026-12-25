@@ -746,3 +746,22 @@ input[type="range"]::-moz-range-thumb { width: 20px; height: 20px; border-radius
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
 @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
+
+/* Nexlore AI account: log in / sign up (shared with the other Nexlore AI sites) */
+.nx-auth{min-height:34px;padding:0 13px;border-radius:999px;border:1px solid rgba(255,255,255,.35);background:transparent;color:inherit;font:600 14px var(--sans);cursor:pointer}
+.nx-auth:hover{border-color:#fff}
+.nx-auth.solid{background:#fff;color:var(--navy);border-color:#fff}
+.nx-auth.me{width:34px;padding:0;background:var(--brand);border-color:var(--brand);color:#fff}
+.nx-dlg{width:min(420px,calc(100vw - 32px));padding:30px 26px 22px;border:1px solid var(--line);border-radius:14px;background:#fff;color:var(--ink);box-shadow:0 30px 80px -30px rgba(10,37,64,.45)}
+.nx-dlg::backdrop{background:rgba(10,37,64,.4);backdrop-filter:blur(3px)}
+.nx-dlg h2{margin:0;font-size:24px;letter-spacing:-.01em}
+.nx-form{display:grid;gap:10px}
+.nx-form label{display:grid;gap:5px;font-weight:600;font-size:14px}
+.nx-form input:not([type=checkbox]){min-height:44px;padding:0 12px;border:1px solid var(--line);border-radius:8px;font:16px var(--sans);color:var(--ink)}
+.nx-form .nx-check{display:flex;align-items:center;gap:8px;font-weight:500}
+.nx-form .btn{justify-content:center;margin-top:6px}
+.nx-sub{color:var(--text);font-size:14.5px;margin:8px 0 0}
+.nx-note{min-height:1.2em;margin:0;font-size:14px;color:var(--text)}
+.nx-link{background:none;border:0;padding:0;font:inherit;font-weight:600;color:var(--brand-ink);text-decoration:underline;cursor:pointer}
+.nx-x{position:absolute;top:8px;right:10px;width:38px;height:38px;border:0;background:none;font-size:24px;color:var(--muted);cursor:pointer}
+@media(max-width:700px){.site-nav-cta .nx-auth:not(.solid):not(.me){display:none}}
